@@ -61,6 +61,8 @@ void Error_Handler(void);
 #define LED1_GPIO_Port GPIOC
 #define LED3_Pin GPIO_PIN_6
 #define LED3_GPIO_Port GPIOC
+#define DBG_ADC_Pin GPIO_PIN_9
+#define DBG_ADC_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
 
