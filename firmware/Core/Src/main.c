@@ -30,6 +30,15 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
+// 故障枚举
+typedef enum
+{
+  FAULT_NONE = 0,   // 正常无故障
+  FAULT_CALIB_FAIL, // 零点校准异常
+  FAULT_OVP,        // 母线过压
+  FAULT_UVP,        // 母线欠压
+  FAULT_ADC_ERR
+} FaultCode_t;
 
 /* USER CODE END PTD */
 
@@ -38,6 +47,13 @@
 /* LED1 每 500 ms 翻转一次，闪烁周期 1 s。HAL_Delay 按 SysTick 计时，
  * SysTick 来自 SYSCLK，所以周期偏离 1 s 说明 HSE 不是 24 MHz。 */
 #define LED_TOGGLE_INTERVAL_MS 500U
+#define CALIB_SAMPLES 1024U                                    // 上电校准采多少帧
+#define I_PER_LSB (3.3f / (4095.0f * 0.005f * (11.0f / 1.5f))) // 1 个码对应多少安培
+#define VBUS_PER_LSB ((3.3f / 4095.0f) * 26.0f)                // 一个码对应多少伏
+#define VBUS_OVP_V 32.0f                                       // 过压阀值
+#define VBUS_UVP_V 18.0f                                       // 欠压阀值
+#define VBUS_FAULT_CNT 5U                                      // 连续超限此物才算真故障，放毛刺误报
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -51,6 +67,12 @@
 // [0]=U, [1]=V, [2]=W
 volatile uint16_t adc_raw[3];
 volatile uint32_t adc_irq_cnt = 0U;
+
+float adc_offset[3] = {2048.0f, 2048.0f, 2048.0f}; // 存校准出来的三相零点
+volatile float i_abc[3] = {0.0f};                  // 存换算后的三相电流 单位A
+volatile uint16_t vbus_raw = 0U;                   // 存母线电压ADC原始码
+volatile float vbus_v = 0.0f;                      // 存滤波后的母线电压，单位V
+volatile FaultCode_t g_fault = FAULT_NONE;         // 存当前故障状态
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -61,7 +83,15 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-
+static void Motor_EmergencyStop(FaultCode_t fault)
+{
+  __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(&htim1);
+  if (g_fault == FAULT_NONE)
+  {
+    g_fault = fault;
+  }
+  HAL_GPIO_WritePin(LED3_GPIO_Port, LED3_Pin, GPIO_PIN_RESET);
+}
 /* USER CODE END 0 */
 
 /**
@@ -110,17 +140,67 @@ int main(void)
   // 启动双ADC注入组待命(先无中断，后带中断)
   HAL_ADCEx_InjectedStart(&hadc2);
   HAL_ADCEx_InjectedStart_IT(&hadc1);
-  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 1063U);
-  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 2125U);
-  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_3, 3188U);
-  HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
-  HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_2);
-  HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_3);
-  HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_1);
-  HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_2);
-  HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_3);
-  // 补触发通道启动
   HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_4);
+  uint32_t sum[3] = {0};
+  uint32_t calib_t0 = HAL_GetTick();
+  for (uint16_t i = 0; i < CALIB_SAMPLES; i++)
+  {
+    uint32_t last = adc_irq_cnt;
+    while (adc_irq_cnt == last)
+    {
+      if (HAL_GetTick() - calib_t0 > 200U)
+      {
+        Motor_EmergencyStop(FAULT_CALIB_FAIL);
+        break;
+      }
+    }
+    if (g_fault != FAULT_NONE)
+    {
+      break;
+    }
+
+    sum[0] += adc_raw[0];
+    sum[1] += adc_raw[1];
+    sum[2] += adc_raw[2];
+  }
+  if (g_fault == FAULT_NONE)
+  {
+    adc_offset[0] = sum[0] / 1024.0f;
+    adc_offset[1] = sum[1] / 1024.0f;
+    adc_offset[2] = sum[2] / 1024.0f;
+    if (adc_offset[0] < 1800.0f || adc_offset[0] > 2300.0f)
+    {
+      Motor_EmergencyStop(FAULT_CALIB_FAIL);
+    }
+    if (adc_offset[1] < 1800.0f || adc_offset[1] > 2300.0f)
+    {
+      Motor_EmergencyStop(FAULT_CALIB_FAIL);
+    }
+    if (adc_offset[2] < 1800.0f || adc_offset[2] > 2300.0f)
+    {
+      Motor_EmergencyStop(FAULT_CALIB_FAIL);
+    }
+  }
+
+  if (g_fault == FAULT_NONE)
+  {
+    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 1063U);
+    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 2125U);
+    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_3, 3188U);
+    HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
+    HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_2);
+    HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_3);
+    HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_1);
+    HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_2);
+    HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_3);
+  }
+
+  uint32_t tick_led = HAL_GetTick();  // 记上次闪灯时间
+  uint32_t tick_vbus = HAL_GetTick(); // 记上次测电压时间
+  uint8_t vbus_inited = 0U;           // b标记是不是第一次测到电压
+  uint8_t ovp_cnt = 0U;               // 连续过压计数器
+  uint8_t uvp_cnt = 0U;               // 连续欠压计数器
+  uint8_t vbus_err_cnt = 0U;
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -130,8 +210,76 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    HAL_GPIO_TogglePin(LED1_GPIO_Port, LED1_Pin);
-    HAL_Delay(LED_TOGGLE_INTERVAL_MS);
+    if (HAL_GetTick() - tick_led >= 500U)
+    {
+      tick_led = HAL_GetTick();
+      HAL_GPIO_TogglePin(LED1_GPIO_Port, LED1_Pin);
+    }
+    if (HAL_GetTick() - tick_vbus >= 1U)
+    {
+      tick_vbus = HAL_GetTick();
+      if (HAL_ADC_Start(&hadc2) == HAL_OK && HAL_ADC_PollForConversion(&hadc2, 2U) == HAL_OK)
+      {
+        vbus_err_cnt = 0U;
+        vbus_raw = HAL_ADC_GetValue(&hadc2);
+
+        float v_now = (float)vbus_raw * VBUS_PER_LSB;
+        if (vbus_inited == 0)
+        {
+          vbus_v = v_now;
+          vbus_inited = 1;
+        }
+        else
+        {
+          vbus_v += 0.1f * (v_now - vbus_v);
+        }
+
+        if (v_now > VBUS_OVP_V)
+        {
+          if (ovp_cnt < VBUS_FAULT_CNT)
+          {
+            ovp_cnt++;
+          }
+        }
+        else
+        {
+          ovp_cnt = 0;
+        }
+
+        if (ovp_cnt >= VBUS_FAULT_CNT)
+        {
+          Motor_EmergencyStop(FAULT_OVP);
+        }
+
+        if (v_now < VBUS_UVP_V)
+        {
+          if (uvp_cnt < VBUS_FAULT_CNT)
+          {
+            uvp_cnt++;
+          }
+        }
+        else
+        {
+          uvp_cnt = 0;
+        }
+
+        if (uvp_cnt >= VBUS_FAULT_CNT)
+        {
+          Motor_EmergencyStop(FAULT_UVP);
+        }
+      }
+      else
+      {
+        if (vbus_err_cnt < VBUS_FAULT_CNT)
+        {
+          vbus_err_cnt++;
+        }
+        if (vbus_err_cnt >= VBUS_FAULT_CNT)
+        {
+          Motor_EmergencyStop(FAULT_ADC_ERR);
+        }
+      }
+    }
   }
   /* USER CODE END 3 */
 }
@@ -191,6 +339,10 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
     adc_raw[0] = (uint16_t)HAL_ADCEx_InjectedGetValue(&hadc1, ADC_INJECTED_RANK_1);
     adc_raw[1] = (uint16_t)HAL_ADCEx_InjectedGetValue(&hadc2, ADC_INJECTED_RANK_1);
     adc_raw[2] = (uint16_t)HAL_ADCEx_InjectedGetValue(&hadc1, ADC_INJECTED_RANK_2);
+    // 换成安培
+    i_abc[0] = ((float)adc_raw[0] - adc_offset[0]) * I_PER_LSB;
+    i_abc[1] = ((float)adc_raw[1] - adc_offset[1]) * I_PER_LSB;
+    i_abc[2] = ((float)adc_raw[2] - adc_offset[2]) * I_PER_LSB;
     // 3.中断计数器加1
     adc_irq_cnt++;
     // 4.拉低调试引脚
@@ -208,6 +360,11 @@ void Error_Handler(void)
   /* USER CODE BEGIN Error_Handler_Debug */
   /* User can add his own implementation to report the HAL error return state */
   __disable_irq();
+  if ((RCC->APB2ENR & RCC_APB2ENR_TIM1EN) != 0U)
+  {
+    TIM1->BDTR &= ~TIM_BDTR_MOE;
+  }
+
   /* LED3 常亮表示初始化失败，例如 HSE 起振失败导致 HAL_RCC_OscConfig 出错。
    * 时钟配置失败时 MX_GPIO_Init 还没执行，所以这里重新配置 LED3 引脚。
    * HAL_GPIO_Init 不依赖中断和 SysTick，关中断后调用也可以。 */
