@@ -1,0 +1,220 @@
+#include "bsp_power.h"
+#include "board_cfg.h"
+#include "main.h"
+#include "adc.h"
+#include "comp.h"
+#include "dac.h"
+#include "opamp.h"
+#include "tim.h"
+
+#include <math.h>
+
+/* 模拟前端：开 3 路 OPAMP -> 双 ADC 校准 -> 启 ADC1(无中断)+ADC2(开中断) -> 启 TIM1(MOE=0, TRGO2=OC4REF) */
+bool BSP_Power_InitAnalog(void)
+{
+    if (HAL_OPAMP_Start(&hopamp1) != HAL_OK ||
+        HAL_OPAMP_Start(&hopamp2) != HAL_OK ||
+        HAL_OPAMP_Start(&hopamp3) != HAL_OK)
+    {
+        return false;
+    }
+
+    if (HAL_ADCEx_Calibration_Start(&hadc1, ADC_SINGLE_ENDED) != HAL_OK ||
+        HAL_ADCEx_Calibration_Start(&hadc2, ADC_SINGLE_ENDED) != HAL_OK)
+    {
+        return false;
+    }
+
+    __HAL_ADC_CLEAR_FLAG(&hadc1, ADC_FLAG_JEOS);
+    if (HAL_ADCEx_InjectedStart(&hadc1) != HAL_OK ||
+        HAL_ADCEx_InjectedStart_IT(&hadc2) != HAL_OK)
+    {
+        return false;
+    }
+
+    /* 保持 MOE=0，仅启动 TIM1 计数器与 CH4 比较，由内部 OC4REF -> TRGO2 持续触发 20 kHz ADC 采样 */
+    TIM1->BDTR &= ~TIM_BDTR_MOE;
+    TIM_CCxChannelCmd(htim1.Instance, TIM_CHANNEL_4, TIM_CCx_ENABLE);
+    if (HAL_TIM_Base_Start(&htim1) != HAL_OK)
+    {
+        return false;
+    }
+
+    return true;
+}
+
+/* 硬件过流：算 DAC3 码 -> 稳态后开 COMP1 -> 稳定后清毛刺 BIF 并校验静态/挂起事件 -> 开 Break 中断 */
+BspHwOcpStatus_t BSP_Power_EnableHwOcp(float w_offset_lsb, float ocp_a, uint16_t *out_dac_code)
+{
+    if (!isfinite(w_offset_lsb) || !isfinite(ocp_a) || (ocp_a <= 0.0f))
+    {
+        return BSP_HW_OCP_INIT_ERR;
+    }
+
+    /* 以实测 W 相零偏为基准计算 ocp_a 对应的 12 位 DAC3 码 */
+    float dac_f = w_offset_lsb + (ocp_a / BOARD_I_PER_LSB) + 0.5f;
+    if (!isfinite(dac_f))
+    {
+        return BSP_HW_OCP_INIT_ERR;
+    }
+
+    uint16_t dac_code;
+    if (dac_f <= 0.0f)
+    {
+        dac_code = 0U;
+    }
+    else if (dac_f >= 4095.0f)
+    {
+        dac_code = 4095U;
+    }
+    else
+    {
+        dac_code = (uint16_t)dac_f;
+    }
+
+    if (out_dac_code != 0)
+    {
+        *out_dac_code = dac_code;
+    }
+
+    if (HAL_DAC_Start(&hdac3, DAC_CHANNEL_1) != HAL_OK ||
+        HAL_DAC_SetValue(&hdac3, DAC_CHANNEL_1, DAC_ALIGN_12B_R, dac_code) != HAL_OK)
+    {
+        return BSP_HW_OCP_INIT_ERR;
+    }
+    /* 等 DAC3 稳定后再开 COMP1 */
+    HAL_Delay(1U);
+
+    if (HAL_COMP_Start(&hcomp1) != HAL_OK)
+    {
+        return BSP_HW_OCP_INIT_ERR;
+    }
+    /* 等 COMP1 启动稳定，屏蔽使能瞬间毛刺 */
+    HAL_Delay(1U);
+
+    /* 临界区内清一次启动毛刺 BIF，经 DSB 与回读确保清标志落盘后再核验静态电平与 BIF；此后不再清除 BIF */
+    uint32_t primask = BSP_Power_EnterCritical();
+    __HAL_TIM_CLEAR_FLAG(&htim1, TIM_FLAG_BREAK);
+    __DSB();
+    (void)TIM1->SR;
+    if ((HAL_COMP_GetOutputLevel(&hcomp1) == COMP_OUTPUT_LEVEL_HIGH) ||
+        (__HAL_TIM_GET_FLAG(&htim1, TIM_FLAG_BREAK) != RESET))
+    {
+        BSP_Power_ExitCritical(primask);
+        return BSP_HW_OCP_TRIPPED;
+    }
+
+    __HAL_TIM_ENABLE_IT(&htim1, TIM_IT_BREAK);
+    BSP_Power_ExitCritical(primask);
+    return BSP_HW_OCP_OK;
+}
+
+void BSP_Power_DisableBreakIT(void)
+{
+    __HAL_TIM_DISABLE_IT(&htim1, TIM_IT_BREAK);
+}
+
+static uint32_t duty_to_ccr(float duty)
+{
+    if (!isfinite(duty) || (duty <= 0.0f))
+    {
+        return 0U;
+    }
+    if (duty >= 1.0f)
+    {
+        return BOARD_PWM_ARR;
+    }
+    return (uint32_t)(duty * (float)BOARD_PWM_ARR + 0.5f);
+}
+
+/* 功率级 PWM 控制（SetDuty 接收 0.0f~1.0f，已为 M2 SVPWM 预留接口） */
+void BSP_Power_SetDuty(float du, float dv, float dw)
+{
+    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, duty_to_ccr(du));
+    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, duty_to_ccr(dv));
+    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_3, duty_to_ccr(dw));
+}
+
+void BSP_Power_PreparePwm(void)
+{
+    TIM1->CCER |= (TIM_CCER_CC1E | TIM_CCER_CC1NE |
+                   TIM_CCER_CC2E | TIM_CCER_CC2NE |
+                   TIM_CCER_CC3E | TIM_CCER_CC3NE);
+}
+
+bool BSP_Power_TryEnableMoe(void)
+{
+    if ((__HAL_TIM_GET_FLAG(&htim1, TIM_FLAG_BREAK) != RESET) ||
+        (HAL_COMP_GetOutputLevel(&hcomp1) == COMP_OUTPUT_LEVEL_HIGH))
+    {
+        TIM1->BDTR &= ~TIM_BDTR_MOE;
+        return false;
+    }
+
+    TIM1->BDTR |= TIM_BDTR_MOE;
+    __DSB();
+    return ((TIM1->BDTR & TIM_BDTR_MOE) != 0U);
+}
+
+void BSP_Power_EmergencyDisablePwm(void)
+{
+    if ((RCC->APB2ENR & RCC_APB2ENR_TIM1EN) != 0U)
+    {
+        TIM1->BDTR &= ~TIM_BDTR_MOE;
+    }
+}
+
+/* 一次读出 4 路注入采样（先核验并清除 ADC1 JEOS）：i_raw[0..2]=U/V/W，vbus_raw=母线 */
+bool BSP_Power_ReadInjectedRaw(uint16_t i_raw[3], uint16_t *vbus_raw)
+{
+    if (__HAL_ADC_GET_FLAG(&hadc1, ADC_FLAG_JEOS) == RESET)
+    {
+        return false;
+    }
+    __HAL_ADC_CLEAR_FLAG(&hadc1, ADC_FLAG_JEOS);
+
+    i_raw[0] = (uint16_t)HAL_ADCEx_InjectedGetValue(&hadc1, ADC_INJECTED_RANK_1);
+    i_raw[1] = (uint16_t)HAL_ADCEx_InjectedGetValue(&hadc2, ADC_INJECTED_RANK_1);
+    i_raw[2] = (uint16_t)HAL_ADCEx_InjectedGetValue(&hadc1, ADC_INJECTED_RANK_2);
+    if (vbus_raw != 0)
+    {
+        *vbus_raw = (uint16_t)HAL_ADCEx_InjectedGetValue(&hadc2, ADC_INJECTED_RANK_2);
+    }
+    return true;
+}
+
+/* 指示灯、调试脚、时间与临界区封装（让 servo 层零 HAL 依赖） */
+void BSP_Power_SetFaultLed(bool on)
+{
+    HAL_GPIO_WritePin(LED3_GPIO_Port, LED3_Pin, on ? GPIO_PIN_RESET : GPIO_PIN_SET);
+}
+
+void BSP_Power_ToggleHeartbeatLed(void)
+{
+    HAL_GPIO_TogglePin(LED1_GPIO_Port, LED1_Pin);
+}
+
+void BSP_Power_SetDebugPin(bool high)
+{
+    HAL_GPIO_WritePin(DBG_ADC_GPIO_Port, DBG_ADC_Pin, high ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+uint32_t BSP_Power_GetTickMs(void)
+{
+    return HAL_GetTick();
+}
+
+uint32_t BSP_Power_EnterCritical(void)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    return primask;
+}
+
+void BSP_Power_ExitCritical(uint32_t primask)
+{
+    if (primask == 0U)
+    {
+        __enable_irq();
+    }
+}
