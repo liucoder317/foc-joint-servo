@@ -19,6 +19,8 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "adc.h"
+#include "comp.h"
+#include "dac.h"
 #include "opamp.h"
 #include "tim.h"
 #include "gpio.h"
@@ -37,7 +39,9 @@ typedef enum
   FAULT_CALIB_FAIL, // 零点校准异常
   FAULT_OVP,        // 母线过压
   FAULT_UVP,        // 母线欠压
-  FAULT_ADC_ERR
+  FAULT_ADC_ERR,    // 母线ADC读取异常
+  FAULT_OCP_HW,     // W相硬件过流(comp1 ->TIM1 Break)
+  FAULT_OCP_SW,     // 三相软件过流（20KHz  ADC兜底）
 } FaultCode_t;
 
 /* USER CODE END PTD */
@@ -50,10 +54,13 @@ typedef enum
 #define CALIB_SAMPLES 1024U                                    // 上电校准采多少帧
 #define I_PER_LSB (3.3f / (4095.0f * 0.005f * (11.0f / 1.5f))) // 1 个码对应多少安培
 #define VBUS_PER_LSB ((3.3f / 4095.0f) * 26.0f)                // 一个码对应多少伏
-#define VBUS_OVP_V 32.0f                                       // 过压阀值
-#define VBUS_UVP_V 18.0f                                       // 欠压阀值
-#define VBUS_FAULT_CNT 5U                                      // 连续超限此物才算真故障，放毛刺误报
+#define VBUS_OVP_V 32.0f                                       // 过压阈值
+#define VBUS_UVP_V 18.0f                                       // 欠压阈值
+#define VBUS_FAULT_CNT 5U                                      // 连续超限次数才算真故障，防毛刺误报
 
+#define OCP_HW_A 6.0f // W相硬件过流阈值 （A，越对应DAC3 ≈ 2314）
+#define OCP_SW_A 5.0f // 三相双向软件过流阀值（A）
+#define OCP_SW_CNT 2U // 软件过流连续超限帧数（2帧 = 100us）
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -73,6 +80,11 @@ volatile float i_abc[3] = {0.0f};                  // 存换算后的三相电�
 volatile uint16_t vbus_raw = 0U;                   // 存母线电压ADC原始码
 volatile float vbus_v = 0.0f;                      // 存滤波后的母线电压，单位V
 volatile FaultCode_t g_fault = FAULT_NONE;         // 存当前故障状态
+
+volatile uint8_t calib_done = 0U;    // 1 = 零偏校准完成，允许软件过流判定
+volatile uint16_t ocp_dac_code = 0U; // 写入 DAC3_CH1 的硬件过流阀值码
+volatile uint32_t brk_irq_cnt = 0U;  // TIM1 Break 中断触发次数
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -85,19 +97,25 @@ void SystemClock_Config(void);
 /* USER CODE BEGIN 0 */
 static void Motor_EmergencyStop(FaultCode_t fault)
 {
+  uint32_t primask = __get_PRIMASK();
+  __disable_irq();
   __HAL_TIM_MOE_DISABLE_UNCONDITIONALLY(&htim1);
   if (g_fault == FAULT_NONE)
   {
     g_fault = fault;
   }
   HAL_GPIO_WritePin(LED3_GPIO_Port, LED3_Pin, GPIO_PIN_RESET);
+  if (primask == 0U)
+  {
+    __enable_irq();
+  }
 }
 /* USER CODE END 0 */
 
 /**
- * @brief  The application entry point.
- * @retval int
- */
+  * @brief  The application entry point.
+  * @retval int
+  */
 int main(void)
 {
 
@@ -129,6 +147,8 @@ int main(void)
   MX_OPAMP2_Init();
   MX_OPAMP3_Init();
   MX_ADC2_Init();
+  MX_COMP1_Init();
+  MX_DAC3_Init();
   /* USER CODE BEGIN 2 */
   // 启动3路内部运放
   HAL_OPAMP_Start(&hopamp1);
@@ -179,6 +199,36 @@ int main(void)
     if (adc_offset[2] < 1800.0f || adc_offset[2] > 2300.0f)
     {
       Motor_EmergencyStop(FAULT_CALIB_FAIL);
+    }
+  }
+  if (g_fault == FAULT_NONE)
+  {
+    calib_done = 1U;
+    //  以实测 W 相零偏为基准计算 + 6A 对应的12位
+    float dac_f = adc_offset[2] + (OCP_HW_A / I_PER_LSB) + 0.5f;
+    ocp_dac_code = (dac_f > 4095.0f) ? 4095U : (uint16_t)dac_f;
+
+    if (HAL_DAC_Start(&hdac3, DAC_CHANNEL_1) != HAL_OK ||
+        HAL_DAC_SetValue(&hdac3, DAC_CHANNEL_1, DAC_ALIGN_12B_R, ocp_dac_code) != HAL_OK)
+    {
+      Error_Handler();
+    }
+    // 等DAC3 稳定后再开 COMP1，防止开机误触发Break
+    HAL_Delay(1U);
+
+    if (HAL_COMP_Start(&hcomp1) != HAL_OK)
+    {
+      Error_Handler();
+    }
+    HAL_Delay(1);
+    if ((HAL_COMP_GetOutputLevel(&hcomp1) == COMP_OUTPUT_LEVEL_HIGH))
+    {
+      Motor_EmergencyStop(FAULT_OCP_HW);
+    }
+    else
+    {
+      __HAL_TIM_CLEAR_FLAG(&htim1, TIM_FLAG_BREAK);
+      __HAL_TIM_ENABLE_IT(&htim1, TIM_IT_BREAK);
     }
   }
 
@@ -285,21 +335,21 @@ int main(void)
 }
 
 /**
- * @brief System Clock Configuration
- * @retval None
- */
+  * @brief System Clock Configuration
+  * @retval None
+  */
 void SystemClock_Config(void)
 {
   RCC_OscInitTypeDef RCC_OscInitStruct = {0};
   RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
 
   /** Configure the main internal regulator output voltage
-   */
+  */
   HAL_PWREx_ControlVoltageScaling(PWR_REGULATOR_VOLTAGE_SCALE1_BOOST);
 
   /** Initializes the RCC Oscillators according to the specified parameters
-   * in the RCC_OscInitTypeDef structure.
-   */
+  * in the RCC_OscInitTypeDef structure.
+  */
   RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
   RCC_OscInitStruct.HSEState = RCC_HSE_ON;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
@@ -315,8 +365,9 @@ void SystemClock_Config(void)
   }
 
   /** Initializes the CPU, AHB and APB buses clocks
-   */
-  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
+  */
+  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
+                              |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
   RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
   RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
   RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV1;
@@ -333,28 +384,64 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
 {
   if (hadc == &hadc1)
   {
+
+    static uint8_t ocp_sw_cnt = 0U;
+
     // 1.拉高调试引脚
     HAL_GPIO_WritePin(DBG_ADC_GPIO_Port, DBG_ADC_Pin, GPIO_PIN_SET);
     // 2.读取三相注入结果  [0]=U, [1]=V, [2]=W
     adc_raw[0] = (uint16_t)HAL_ADCEx_InjectedGetValue(&hadc1, ADC_INJECTED_RANK_1);
     adc_raw[1] = (uint16_t)HAL_ADCEx_InjectedGetValue(&hadc2, ADC_INJECTED_RANK_1);
     adc_raw[2] = (uint16_t)HAL_ADCEx_InjectedGetValue(&hadc1, ADC_INJECTED_RANK_2);
-    // 换成安培
+    // 3. 换成安培
     i_abc[0] = ((float)adc_raw[0] - adc_offset[0]) * I_PER_LSB;
     i_abc[1] = ((float)adc_raw[1] - adc_offset[1]) * I_PER_LSB;
     i_abc[2] = ((float)adc_raw[2] - adc_offset[2]) * I_PER_LSB;
-    // 3.中断计数器加1
+    // 三相双向软件过流兜底（仅偏零校准完成后生效）
+    if (calib_done != 0U)
+    {
+      if ((i_abc[0] > OCP_SW_A) || (i_abc[0] < -OCP_SW_A) ||
+          (i_abc[1] > OCP_SW_A) || (i_abc[1] < -OCP_SW_A) ||
+          (i_abc[2] > OCP_SW_A) || (i_abc[2] < -OCP_SW_A))
+      {
+        if (ocp_sw_cnt < OCP_SW_CNT)
+        {
+          ocp_sw_cnt++;
+        }
+        if (ocp_sw_cnt >= OCP_SW_CNT)
+        {
+          Motor_EmergencyStop(FAULT_OCP_SW);
+        }
+      }
+      else
+      {
+        ocp_sw_cnt = 0U;
+      }
+    }
+
+    // 4.中断计数器加1
     adc_irq_cnt++;
     // 4.拉低调试引脚
     HAL_GPIO_WritePin(DBG_ADC_GPIO_Port, DBG_ADC_Pin, GPIO_PIN_RESET);
   }
 }
+
+void HAL_TIMEx_BreakCallback(TIM_HandleTypeDef *htim)
+{
+  if (htim->Instance == TIM1)
+  {
+    // 防止过流电平持续存在时中断风暴
+    __HAL_TIM_DISABLE_IT(htim, TIM_IT_BREAK);
+    brk_irq_cnt++;
+    Motor_EmergencyStop(FAULT_OCP_HW);
+  }
+}
 /* USER CODE END 4 */
 
 /**
- * @brief  This function is executed in case of error occurrence.
- * @retval None
- */
+  * @brief  This function is executed in case of error occurrence.
+  * @retval None
+  */
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
@@ -383,12 +470,12 @@ void Error_Handler(void)
 }
 #ifdef USE_FULL_ASSERT
 /**
- * @brief  Reports the name of the source file and the source line number
- *         where the assert_param error has occurred.
- * @param  file: pointer to the source file name
- * @param  line: assert_param error line source number
- * @retval None
- */
+  * @brief  Reports the name of the source file and the source line number
+  *         where the assert_param error has occurred.
+  * @param  file: pointer to the source file name
+  * @param  line: assert_param error line source number
+  * @retval None
+  */
 void assert_failed(uint8_t *file, uint32_t line)
 {
   /* USER CODE BEGIN 6 */
