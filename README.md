@@ -112,6 +112,10 @@ PC（PCAN-USB）──CAN───┘   （FOC、三环、保护、CAN 协议）
 | 硬件封波锁存 | `AOE = DISABLE`，过流撤除后保持锁存不自恢复 | 将 `DAC3->DHR12R1` 恢复为 `2314` 后，`TIM1->BDTR` 保持 `0x020F3C55`（`MOE = 0`），`g_fault` 保持 `FAULT_OCP_HW` | 通过 |
 | 三相双向软件过流兜底 | 20 kHz ADC 注入回调内检测 `\|i_abc[0..2]\| > 5.0 A`（连续 2 帧 = `100 µs`） | 复位后将 `adc_offset[0]` 注入为 `1500`（`i_abc[0] = +11.78 A`），瞬间触发 `FAULT_OCP_SW`、`TIM1->BDTR = 0x020F3C55`（`MOE = 0`），`brk_irq_cnt = 0` | 通过 |
 
+**M1.4 四态故障注入与锁存实测（Keil Watch 与寄存器核验）：**
+
+![M1.4 硬件与软件两级过流保护实测对比](docs/images/m1_ocp_fault_injection.png)
+
 （待补：M1.5 架构重构、功率级示波器死区复测、阶跃响应、故障注入表。）
 
 ## 安全
