@@ -8,7 +8,7 @@
 #define BOARD_OPAMP_GAIN (11.0f / 1.5f)
 #define BOARD_I_PER_LSB (BOARD_ADC_VREF_V / (BOARD_ADC_FULL_SCALE * BOARD_SHUNT_OHM * BOARD_OPAMP_GAIN))
 
-#define BOARD_VBUS_DIV_RATIO (26.0f) /* 78 kOhm / 3 kOhm，后续万用表实测后只改这里 */
+#define BOARD_VBUS_DIV_RATIO (26.0f) /* (75 kOhm + 3 kOhm) / 3 kOhm，已结合原理图与万用表核实 */
 #define BOARD_VBUS_PER_LSB ((BOARD_ADC_VREF_V / BOARD_ADC_FULL_SCALE) * BOARD_VBUS_DIV_RATIO)
 
 /* PWM 参数（20 kHz Center-Aligned 1 @ 170 MHz） */
