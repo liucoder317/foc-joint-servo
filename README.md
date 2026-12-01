@@ -19,17 +19,25 @@
 - [ ] **M6**：经典 CAN 协议（含 MIT 阻抗模式）、Python 上位机
 - [ ] **M7**：拖动示教与复现、虚拟档位旋钮
 
-## 硬件与框图
+## 硬件与系统架构
 
-```text
-PC (PCAN-USB) -- CAN  --> +-------------------+
-                          |  STM32G431 Drive  | --> 42EM64 PMSM + Encoder
-PC (Python)   -- UART --> +-------------------+
-```
+![单关节 FOC 伺服驱动系统架构](docs/images/foc_system_architecture.png)
 
-- **驱动板**：STM32G431CBU6、FD6288T 栅极驱动、BSC0702LS（60 V MOSFET）、3 路 5 mΩ 下桥采样电阻 + 片内运放（增益 7.33）、SIT1050T CAN 收发器，母线输入 18～38 V。
+> 矢量源文件：[docs/images/foc_system_architecture.svg](docs/images/foc_system_architecture.svg)
+
+- **驱动板**：STM32G431CBU6（170 MHz）、FD6288T 栅极驱动、BSC0702LS（60 V MOSFET）、3 路 5 mΩ 下桥采样电阻 + 片内运放（增益 7.33）、SIT1050T CAN 收发器，母线输入 18～38 V。
 - **电机**：42EM64 PMSM（24 V / 4 A / 0.15 N·m / 4000 rpm / 4 对极，Rs = 0.23 Ω，Ls = 0.08 mH），带 SPI（KTH7823）和 ABZ（1024 线）双接口编码器。
 - **测试工具**：24 V 可调限流电源、Keil MDK 调试器、24 MHz 逻辑分析仪、PCAN-USB 兼容模块。
+
+## 设计文档与实测索引
+
+主 README 保持精简，详细设计与实测证据拆分在 `docs/` 下：
+
+| 文档 | 内容说明 |
+| :--- | :--- |
+| [docs/architecture.md](docs/architecture.md) | 四层软件解耦（`Core/`、`bsp/`、`servo/`、`foc/`）、零 HAL 依赖边界、20 kHz 快环与 1 ms 慢环时序 |
+| [docs/safety.md](docs/safety.md) | 安全启动顺序、两级过流保护（硬件 Break + 软件兜底）、母线 UVP/OVP 阈值与故障码位掩码 |
+| [docs/test-log.md](docs/test-log.md) | M1.1–M1.5 完整实测条件、排障记录（含 `BKF=15` 开关尖峰分析）与全部逻辑分析仪 / Keil 截图 |
 
 ## 目录结构
 
@@ -39,9 +47,9 @@ PC (Python)   -- UART --> +-------------------+
 | `firmware/bsp/` | 板级抽象：`board_cfg.h`（板级参数与阈值）、`bsp_power.h/.c`（PWM/ADC/COMP/DAC） |
 | `firmware/servo/` | 应用与安全层（零 HAL 依赖）：`servo_fault.h/.c`、`servo_app.h/.c` |
 | `firmware/foc/` | 纯 C 控制算法，零 HAL 依赖，支持 PC 端 `gcc` 单测（M2 计划） |
-| `tests/` | 主机端单元测试（M2 计划） |
+| `tests/` | 主机端单元测试（M2 开发中） |
 | `tools/` | Python 上位机（M6 计划） |
-| `docs/` | 设计说明与详细测试记录（[docs/test-log.md](docs/test-log.md)） |
+| `docs/` | 架构设计、安全保护规范与实测日志（见上方索引） |
 
 ## 编译和烧录
 
