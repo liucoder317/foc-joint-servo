@@ -4,17 +4,18 @@
 
 > 矢量源文件：[images/foc_system_architecture.svg](images/foc_system_architecture.svg)
 
-本项目采用**四层单向依赖解耦架构**，核心目标是将 ST HAL / 寄存器细节隔离在板级层内，使安全状态机与纯 C FOC 算法层均保持**零 HAL 依赖**，既便于代码审查，也为 PC 端 `gcc` 主机单元测试提供直接前提。
+本项目采用**五层单向依赖解耦架构**，核心目标是将 ST HAL / 寄存器细节隔离在板级层内，使通信协议层、安全状态机与纯 C FOC 算法层均保持**零 HAL 依赖**，既便于代码审查，也为 PC 端 `gcc` 主机单元测试提供直接前提。
 
 ---
 
-## 1. 四层模块与依赖边界
+## 1. 五层模块与依赖边界
 
 | 层级 | 路径 | 依赖规则 | 核心职责 |
 | :--- | :--- | :--- | :--- |
 | **启动与胶水层** | `firmware/Core/` | HAL / CMSIS + `servo/` | CubeMX 生成的时钟与外设初始化、中断向量分发；M1.5 重构后 `main.c` 精简至约 224 行，只做初始化和轮询调用 |
-| **板级抽象层（BSP）** | `firmware/bsp/` | **唯一允许直接访问 HAL/寄存器的业务层** | `board_cfg.h` 集中管理硬件参数与阈值；`bsp_power.h/.c` 封装 OPAMP、双 ADC、TIM1 PWM、COMP1+DAC3 Break、LED/调试脚、临界区与滴答时钟 |
-| **应用与安全层** | `firmware/servo/` | **零 HAL 依赖**（仅通过 `bsp_power.h` 交互） | `servo_app.h/.c` 管理 `ServoState_t` 四态机与 `g_servo` 遥测；`servo_fault.h/.c` 管理故障位掩码、首故障锁存、软过流与母线过欠压判定 |
+| **板级抽象层（BSP）** | `firmware/bsp/` | **唯一允许直接访问 HAL/寄存器的业务层** | `board_cfg.h` 集中管理硬件参数与阈值；`bsp_power.h/.c` 封装 OPAMP、双 ADC、TIM1 PWM、COMP1+DAC3 Break、LED/调试脚、临界区与滴答时钟（后续补 CAN/UART 底层收发） |
+| **通信协议层** | `firmware/comm/`（M6 计划） | **零 HAL 依赖**（纯字节帧编解码） | Classic CAN（MIT 阻抗 / 位置 / 速度 / 力矩指令帧）与 UART 遥测帧打包/解析，与底层 FDCAN/UART 驱动解耦，支持主机端单测 |
+| **应用与安全层** | `firmware/servo/` | **零 HAL 依赖**（通过 `bsp/`、`comm/`、`foc/` 交互） | `servo_app.h/.c` 管理 `ServoState_t` 四态机与 `g_servo` 遥测；`servo_fault.h/.c` 管理故障位掩码、首故障锁存、软过流与母线过欠压判定 |
 | **纯 C 算法层** | `firmware/foc/`（M2 计划） | **零 HAL / 零 BSP 依赖**（纯 C99 + `<math.h>`） | Clarke / Park / 反 Park / 7 段式 SVPWM、电流/速度/位置三环控制，直接由 `tests/` 在主机端编跑单元测试 |
 
 ### 关键板级抽象接口（`firmware/bsp/bsp_power.h`）

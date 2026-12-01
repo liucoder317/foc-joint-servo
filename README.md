@@ -35,7 +35,7 @@
 
 | 文档 | 内容说明 |
 | :--- | :--- |
-| [docs/architecture.md](docs/architecture.md) | 四层软件解耦（`Core/`、`bsp/`、`servo/`、`foc/`）、零 HAL 依赖边界、20 kHz 快环与 1 ms 慢环时序 |
+| [docs/architecture.md](docs/architecture.md) | 软件分层解耦（`Core/`、`bsp/`、`servo/`、`foc/`、`comm/`）、零 HAL 依赖边界、20 kHz 快环与 1 ms 慢环时序 |
 | [docs/safety.md](docs/safety.md) | 安全启动顺序、两级过流保护（硬件 Break + 软件兜底）、母线 UVP/OVP 阈值与故障码位掩码 |
 | [docs/test-log.md](docs/test-log.md) | M1.1–M1.5 完整实测条件、排障记录（含 `BKF=15` 开关尖峰分析）与全部逻辑分析仪 / Keil 截图 |
 
@@ -45,8 +45,10 @@
 | :--- | :--- |
 | `firmware/Core/` | CubeMX 生成的底层初始化与中断入口，`main.c` 仅作胶水调用 |
 | `firmware/bsp/` | 板级抽象：`board_cfg.h`（板级参数与阈值）、`bsp_power.h/.c`（PWM/ADC/COMP/DAC） |
+| `firmware/comm/` | 通信协议层（零 HAL 依赖）：Classic CAN / MIT 阻抗与 UART 遥测帧编解码（M6 计划） |
 | `firmware/servo/` | 应用与安全层（零 HAL 依赖）：`servo_fault.h/.c`、`servo_app.h/.c` |
 | `firmware/foc/` | 纯 C 控制算法，零 HAL 依赖，支持 PC 端 `gcc` 单测（M2 计划） |
+| `firmware/comm/` | CAN / MIT 协议编解码，零 HAL 依赖，支持 PC 端 `gcc` 单测（M6 计划） |
 | `tests/` | 主机端单元测试（M2 开发中） |
 | `tools/` | Python 上位机（M6 计划） |
 | `docs/` | 架构设计、安全保护规范与实测日志（见上方索引） |
