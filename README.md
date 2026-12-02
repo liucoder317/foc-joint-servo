@@ -1,6 +1,6 @@
 # foc-joint-servo：单关节 FOC 伺服驱动器
 
-> 开发中：已完成 M0、M1（PWM、同步采样、零偏校准、过欠压与两级过流保护、`bsp/`/`servo/` 分层重构），下一步开始 M2（手写 FOC 数学库与主机单元测试）。
+> 开发中：已完成 M0、M1、M2（PWM/同步采样/两级保护、纯 C FOC 变换与 SVPWM、11 项 PC 端单测全通过、VF 开环真机正反转实测通过），下一步进入 M3（电流采样极性核对与 d/q 轴 PI 电流环）。
 
 在 STM32G431 三相驱动板上用纯 C 手写 FOC，目标实现电流环、速度环、位置环、故障保护和经典 CAN 指令接口，驱动一台 24 V 永磁同步电机（PMSM）作为单个关节。不使用 MCSDK 或代码生成工具生成的控制代码。
 
@@ -12,7 +12,7 @@
 
 - [x] **M0**：仓库骨架、CubeMX/Keil 工程、时钟与心跳灯验证
 - [x] **M1**：20 kHz 中心对齐 PWM、500 ns 死区、双 ADC 同步采样、零偏校准、过欠压与两级过流、`bsp/`/`servo/` 重构
-- [ ] **M2**：Clarke / Park / 反 Park / SVPWM、开环 VF 运行、PC 端单元测试
+- [x] **M2**：Clarke / Park / 反 Park / SVPWM、开环 VF 运行、PC 端单元测试（11/11 通过 + 24 V 真机正反转验收）
 - [ ] **M3**：d/q 轴 PI 电流环、IF 启动、抗积分饱和
 - [ ] **M4**：编码器（SPI / ABZ）、零位/方向/极对数自动检测、速度环
 - [ ] **M5**：位置环、完整故障状态机与故障码（发布 v0.1）
@@ -37,7 +37,7 @@
 | :--- | :--- |
 | [docs/architecture.md](docs/architecture.md) | 软件分层解耦（`Core/`、`bsp/`、`servo/`、`foc/`、`comm/`）、零 HAL 依赖边界、20 kHz 快环与 1 ms 慢环时序 |
 | [docs/safety.md](docs/safety.md) | 安全启动顺序、两级过流保护（硬件 Break + 软件兜底）、母线 UVP/OVP 阈值与故障码位掩码 |
-| [docs/test-log.md](docs/test-log.md) | M1.1–M1.5 完整实测条件、排障记录（含 `BKF=15` 开关尖峰分析）与全部逻辑分析仪 / Keil 截图 |
+| [docs/test-log.md](docs/test-log.md) | M1.1–M2.4 完整实测条件、排障记录（含 `BKF=15` 开关尖峰与死区压降分析）与全部逻辑分析仪 / Keil 截图 |
 
 ## 目录结构
 
@@ -46,14 +46,13 @@
 | `firmware/Core/` | CubeMX 生成的底层初始化与中断入口，`main.c` 仅作胶水调用 |
 | `firmware/bsp/` | 板级抽象：`board_cfg.h`（板级参数与阈值）、`bsp_power.h/.c`（PWM/ADC/COMP/DAC） |
 | `firmware/comm/` | 通信协议层（零 HAL 依赖）：Classic CAN / MIT 阻抗与 UART 遥测帧编解码（M6 计划） |
-| `firmware/servo/` | 应用与安全层（零 HAL 依赖）：`servo_fault.h/.c`、`servo_app.h/.c` |
-| `firmware/foc/` | 纯 C 控制算法，零 HAL 依赖，支持 PC 端 `gcc` 单测（M2 计划） |
-| `firmware/comm/` | CAN / MIT 协议编解码，零 HAL 依赖，支持 PC 端 `gcc` 单测（M6 计划） |
-| `tests/` | 主机端单元测试（M2 开发中） |
+| `firmware/servo/` | 应用与安全层（零 HAL 依赖）：`servo_fault.h/.c`、`servo_openloop.h/.c`、`servo_app.h/.c` |
+| `firmware/foc/` | 纯 C 控制算法（零 HAL 依赖）：`foc_transform.h/.c`、`foc_svpwm.h/.c`，支持 PC 端 `gcc` 单测 |
+| `tests/` | 主机端单元测试：`test_foc.c`、`test_mini.h`、`run_tests.ps1`（当前 11/11 通过） |
 | `tools/` | Python 上位机（M6 计划） |
 | `docs/` | 架构设计、安全保护规范与实测日志（见上方索引） |
 
-## 编译和烧录
+## 编译、烧录与主机单测
 
 环境：Keil MDK 5.38（Arm Compiler 6 V6.19）、STM32CubeMX 6.18.1、STM32Cube FW_G4 V1.6.3。
 
@@ -61,7 +60,15 @@
 2. 按 `F7` 编译（当前 `0 Error, 0 Warning`）。
 3. 连接 ST-Link，按 `F8` 下载。
 
-## 实测摘要（M1）
+**主机端单元测试（PC 端 `gcc`，不依赖 MCU 与 HAL）：**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tests/run_tests.ps1
+# [BUILD] gcc -std=c11 -Wall -Wextra -Wdouble-promotion -Werror ...
+# Tests run: 11, Passed: 11, Failed: 0
+```
+
+## 实测摘要（M1–M2）
 
 > 完整测试条件、排障记录和全部截图见 **[docs/test-log.md](docs/test-log.md)**。
 
@@ -71,7 +78,9 @@
 | 同步采样 | `TIM1_TRGO2` 触发，对齐下桥中点 | 精确落于下桥共同导通中点；M1.2 调试脚脉宽 `542 ns`（1.08%） |
 | 零偏校准 | 上电 1024 帧校准，空载 `\|i_abc\| < 0.1 A` | 校准后静态 `i_abc` 在 `±0.04 A` 内 |
 | 母线保护 | `UVP < 18 V`、`OVP > 32 V`，锁存清 `MOE = 0` | 24 V 读数 `23.96～23.99 V`；过欠压均立即断波锁存，断波后采样不断 |
-| 过流保护 | W 相硬件 Break（`+6 A`，`BKF=15`）+ 三相软过流（`±5 A`） | 硬件/软件注入均立即清 `MOE = 0` 锁存；叠加故障时首故障码保持不变 |
+| 过流保护 | W 相硬件 Break（`+6 A`，`BKF=15`）+ 三相软过流（M1 `±5 A` / M2 `±3 A`） | 硬件/软件注入均立即清 `MOE = 0` 锁存；叠加故障时首故障码保持不变 |
+| FOC 算法单测 | 纯 C Clarke/Park/SVPWM/开环模块零警告通过 | `gcc -Wall -Wextra -Wdouble-promotion -Werror`，`11/11` 全部通过 |
+| VF 开环真机 | 24 V 带 42EM64 PMSM 安全起转、正反转与调速 | `0.6 V / ±25.13 rad/s` 正反转均丝滑，KCL 误差 `+0.045 A`，保护零误触发 |
 
 **6 路中心对齐互补 PWM 与 `DBG_ADC (PB9)` 同步相位：**
 
@@ -81,8 +90,13 @@
 
 ![M1.5 架构重构四态回归实测](docs/images/m1_5_refactor_regression.png)
 
+**M2.4 VF 开环 24 V 带电机运行实测（`0.6 V / 25.13 rad/s`，Keil Watch 核验）：**
+
+![M2.4 VF 开环实测 Watch 核验](docs/images/m2_4_vf_openloop_watch.png)
+
 ## 已知问题与边界
 
+- **电流采样极性待核对（M3 前置项）**：M2.4 实测多组电角度下均观测到 `i_abc` 符号与 `duty` 偏离方向反相，疑似板载运放为反相接法；M2 开环不受影响，进入 M3 电流闭环前须结合原理图确认并统一极性。
 - **双 ADC 并行勘误（ES0431 §2.5.11）**：当前 `ADC1`/`ADC2` 独立并行转换窗口存在重叠，空载静态误差在 `±0.04 A` 内，待 M3 带载闭环时评估是否需要错相或调整分频。
 - **待补测量**：功率级 `FD6288T` 后端栅极死区（待示波器复测）、M3 电流环合入后的完整 20 kHz ISR 耗时（待逻辑分析仪复测）。
 

@@ -13,6 +13,13 @@
 
 /* PWM 参数（20 kHz Center-Aligned 1 @ 170 MHz） */
 #define BOARD_PWM_ARR (4250U)
+#define BOARD_PWM_FREQ_HZ (20000.0f)
+#define BOARD_PWM_TS_S (1.0f / BOARD_PWM_FREQ_HZ) /* 50 us */
+
+/* M2.4 VF 开环默认参数（42EM64 相电阻约 0.23 Ohm，0.4 V 堵转电流约 1.7 A） */
+#define BOARD_VF_DEFAULT_VQ_V (0.0f)
+#define BOARD_VF_MAX_VQ_V (1.0f)
+#define BOARD_VF_DEFAULT_OMEGA_E (12.5663706f) /* 2*pi*2 rad/s，电频率 2 Hz */
 
 /* 上电零偏校准参数 */
 #define BOARD_CALIB_SAMPLES (1024U)
@@ -25,7 +32,7 @@
 #define BOARD_VBUS_UVP_V (18.0f)
 #define BOARD_VBUS_FAULT_CNT (5U)
 #define BOARD_OCP_HW_A (6.0f) /* W 相 COMP1 + DAC3 硬件过流阈值 */
-#define BOARD_OCP_SW_A (5.0f) /* 三相双向 20 kHz 软件过流阈值 */
+#define BOARD_OCP_SW_A (3.0f) /* M2.4 首次转动采用三相双向 3 A 软件过流阈值 */
 #define BOARD_OCP_SW_CNT (2U) /* 连续 2 帧 = 100 us */
 
 /* 心跳灯周期 */

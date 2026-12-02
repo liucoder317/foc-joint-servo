@@ -2,6 +2,7 @@
 #include "board_cfg.h"
 #include "bsp_power.h"
 #include "servo_fault.h"
+#include "servo_openloop.h"
 
 #include <stdbool.h>
 
@@ -9,6 +10,7 @@
 
 ServoTelemetry_t g_servo;
 
+static ServoOpenLoop_t s_openloop;
 static volatile bool s_calib_done = false;
 static bool s_vbus_inited = false;
 static uint32_t s_tick_led = 0U;
@@ -40,6 +42,7 @@ void Servo_App_Init(void)
         g_servo.adc_raw[k] = 0U;
         g_servo.adc_offset[k] = 2048.0f;
         g_servo.i_abc[k] = 0.0f;
+        g_servo.duty[k] = 0.5f;
     }
     g_servo.vbus_raw = 0U;
     g_servo.vbus_v = 0.0f;
@@ -48,6 +51,10 @@ void Servo_App_Init(void)
     g_servo.ocp_dac_code = 0U;
     g_servo.fault_mask = SERVO_FAULT_NONE;
     g_servo.first_fault = SERVO_FAULT_NONE;
+    g_servo.vf_vq_cmd = BOARD_VF_DEFAULT_VQ_V;
+    g_servo.vf_omega_cmd = BOARD_VF_DEFAULT_OMEGA_E;
+    g_servo.vf_theta_e = 0.0f;
+    Servo_OpenLoop_Init(&s_openloop, BOARD_VF_DEFAULT_VQ_V, BOARD_VF_DEFAULT_OMEGA_E, BOARD_VF_MAX_VQ_V);
 
     s_calib_done = false;
     s_vbus_inited = false;
@@ -160,7 +167,7 @@ void Servo_App_Init(void)
     /* 5. 在 MOE=0 下准备占空比与 6 路输出通道，再于单次短临界区内原子校验并唯一一次置 MOE=1 */
     if (!Servo_Fault_HasAny())
     {
-        BSP_Power_SetDuty(0.25f, 0.50f, 0.75f);
+        BSP_Power_SetDuty(0.5f, 0.5f, 0.5f);
         BSP_Power_PreparePwm();
     }
 
@@ -221,7 +228,16 @@ void Servo_App_OnAdcIrq(void)
     {
         sync_fault_telemetry();
     }
-    /* M2: 无故障时在此运行 FOC 电流环并更新 BSP_Power_SetDuty() */
+    else if (s_calib_done && (g_servo.state == SERVO_STATE_RUNNING))
+    {
+        Servo_OpenLoop_SetTarget(&s_openloop, g_servo.vf_vq_cmd, g_servo.vf_omega_cmd);
+        const FocDuty_t d = Servo_OpenLoop_Step(&s_openloop, BOARD_PWM_TS_S, g_servo.vbus_v);
+        BSP_Power_SetDuty(d.du, d.dv, d.dw);
+        g_servo.vf_theta_e = s_openloop.theta_e;
+        g_servo.duty[0] = d.du;
+        g_servo.duty[1] = d.dv;
+        g_servo.duty[2] = d.dw;
+    }
 
     g_servo.adc_irq_cnt++;
     BSP_Power_SetDebugPin(false);

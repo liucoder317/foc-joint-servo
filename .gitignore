@@ -29,3 +29,7 @@ JLinkSettings.ini
 
 # Keil 命令行编译日志
 firmware/MDK-ARM/build.log
+
+# PC 端单元测试构建与临时输出
+tests/build/
+tests/*.exe

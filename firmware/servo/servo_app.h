@@ -24,6 +24,10 @@ typedef struct
     volatile uint16_t ocp_dac_code; /* 写入 DAC3 的硬件过流阈值码 */
     volatile uint32_t fault_mask;   /* 故障位掩码镜像 */
     volatile uint32_t first_fault;  /* 首故障镜像 */
+    volatile float vf_vq_cmd;       /* 实时调试可调：VF 开环电压幅值 (V)，限幅 [0, 1.0 V] */
+    volatile float vf_omega_cmd;    /* 实时调试可调：VF 电角速度 (rad/s)，取负即反转 */
+    volatile float vf_theta_e;      /* 当前开环电角度 [0, 2*pi) (rad) */
+    volatile float duty[3];         /* 当前三相占空比 [0]=U, [1]=V, [2]=W */
 } ServoTelemetry_t;
 
 extern ServoTelemetry_t g_servo;

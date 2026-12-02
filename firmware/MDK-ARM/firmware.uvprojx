@@ -340,7 +340,7 @@
               <MiscControls></MiscControls>
               <Define>USE_HAL_DRIVER,STM32G431xx</Define>
               <Undefine></Undefine>
-              <IncludePath>../Core/Inc;../Drivers/STM32G4xx_HAL_Driver/Inc;../Drivers/STM32G4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32G4xx/Include;../Drivers/CMSIS/Include;..\servo;..\bsp</IncludePath>
+              <IncludePath>../Core/Inc;../Drivers/STM32G4xx_HAL_Driver/Inc;../Drivers/STM32G4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32G4xx/Include;../Drivers/CMSIS/Include;..\servo;..\bsp;..\foc</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -1349,6 +1349,11 @@
               <FileType>1</FileType>
               <FilePath>..\servo\servo_fault.c</FilePath>
             </File>
+            <File>
+              <FileName>servo_openloop.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\servo\servo_openloop.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -1358,6 +1363,21 @@
               <FileName>bsp_power.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\bsp\bsp_power.c</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>foc</GroupName>
+          <Files>
+            <File>
+              <FileName>foc_transform.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\foc\foc_transform.c</FilePath>
+            </File>
+            <File>
+              <FileName>foc_svpwm.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\foc\foc_svpwm.c</FilePath>
             </File>
           </Files>
         </Group>
