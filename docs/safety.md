@@ -32,7 +32,7 @@
 | **母线过压（OVP）** | `> 32.0 V`（瞬时值） | 连续 `5` 次 | `1 ms` 慢环 | 清 `MOE = 0`，锁存 `FAULT_OVP` |
 | **母线欠压（UVP）** | `< 18.0 V`（瞬时值） | 连续 `5` 次 | `1 ms` 慢环 | 清 `MOE = 0`，锁存 `FAULT_UVP`；上电即欠压直接拒开波 |
 | **W 相硬件过流（OCP_HW）** | `+6.0 A`（按实测 W 相零偏动态算 `DAC3` 码） | `TIM1` Break Filter `BKF = 15`（`≈ 1.5 µs`） | 片内 `COMP1 → TIM1_BKIN` | 硬件直接清 `MOE = 0`，进 Break 中断锁存 `FAULT_OCP_HW` |
-| **三相软件过流（OCP_SW）** | `±5.0 A`（U/V/W 三相双向） | 连续 `2` 帧（`100 µs`） | `20 kHz` ADC 注入 ISR | 清 `MOE = 0`，锁存 `FAULT_OCP_SW` |
+| **三相软件过流（OCP_SW）** | `±3.0 A`（U/V/W 三相双向，M2 起调严） | 连续 `2` 帧（`100 µs`） | `20 kHz` ADC 注入 ISR | 清 `MOE = 0`，锁存 `FAULT_OCP_SW` |
 | **CPU 异常硬封波** | `NMI / HardFault / MemManage / BusFault / UsageFault / Error_Handler` | 无延时 | 异常向量 | 直接调用 `BSP_Power_EmergencyDisablePwm()` 关断输出 |
 
 ### 2.3 工程排障笔记：为什么 `BKF` 选 `15`（`≈ 1.5 µs`）？
@@ -53,5 +53,5 @@
 | `SERVO_FAULT_UVP` | `Bit 2` (`0x04`) | 母线欠压（`< 18 V`） | 降至 `17.97 V` 锁存 `0x04`；`16 V` 上电直接拒开波 |
 | `SERVO_FAULT_ADC_ERR` | `Bit 3` (`0x08`) | 20 kHz ADC 注入中断停摆 | 看门狗式计数检测 |
 | `SERVO_FAULT_OCP_HW` | `Bit 4` (`0x10`) | W 相硬件过流（`COMP1 → TIM1 Break`） | 改 `DAC3->DHR12R1` 触发封波，恢复后保持锁存 |
-| `SERVO_FAULT_OCP_SW` | `Bit 5` (`0x20`) | 三相 20 kHz 软件过流（`±5 A`） | 注入偏置触发 `0x20`，再叠加欠压后 `mask=0x24` 且 `first_fault` 保持 `0x20` |
+| `SERVO_FAULT_OCP_SW` | `Bit 5` (`0x20`) | 三相 20 kHz 软件过流（`±3 A`，M1.5 回归基线为 `±5 A`） | 注入偏置触发 `0x20`，再叠加欠压后 `mask=0x24` 且 `first_fault` 保持 `0x20` |
 | `SERVO_FAULT_INIT_FAIL` | `Bit 6` (`0x40`) | 模拟前端或 PWM 启动失败 | 启动链路失败保护 |

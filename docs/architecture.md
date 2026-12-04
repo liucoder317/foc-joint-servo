@@ -14,9 +14,9 @@
 | :--- | :--- | :--- | :--- |
 | **启动与胶水层** | `firmware/Core/` | HAL / CMSIS + `servo/` | CubeMX 生成的时钟与外设初始化、中断向量分发；M1.5 重构后 `main.c` 精简至约 224 行，只做初始化和轮询调用 |
 | **板级抽象层（BSP）** | `firmware/bsp/` | **唯一允许直接访问 HAL/寄存器的业务层** | `board_cfg.h` 集中管理硬件参数与阈值；`bsp_power.h/.c` 封装 OPAMP、双 ADC、TIM1 PWM、COMP1+DAC3 Break、LED/调试脚、临界区与滴答时钟（后续补 CAN/UART 底层收发） |
-| **通信协议层** | `firmware/comm/`（M6 计划） | **零 HAL 依赖**（纯字节帧编解码） | Classic CAN（MIT 阻抗 / 位置 / 速度 / 力矩指令帧）与 UART 遥测帧打包/解析，与底层 FDCAN/UART 驱动解耦，支持主机端单测 |
-| **应用与安全层** | `firmware/servo/` | **零 HAL 依赖**（通过 `bsp/`、`comm/`、`foc/` 交互） | `servo_app.h/.c` 管理 `ServoState_t` 四态机与 `g_servo` 遥测；`servo_fault.h/.c` 管理故障位掩码、首故障锁存、软过流与母线过欠压判定 |
-| **纯 C 算法层** | `firmware/foc/`（M2 计划） | **零 HAL / 零 BSP 依赖**（纯 C99 + `<math.h>`） | Clarke / Park / 反 Park / 7 段式 SVPWM、电流/速度/位置三环控制，直接由 `tests/` 在主机端编跑单元测试 |
+| **通信协议层** | `firmware/comm/`（M5 计划） | **零 HAL 依赖**（纯字节帧编解码） | Classic CAN（CANopen 对齐 COB-ID / MIT 阻抗 / 位置 / 速度 / 力矩指令帧，M6 扩展 CAN FD 与极简 SDO）与 UART 遥测帧打包/解析，与底层驱动解耦，支持主机端单测 |
+| **应用与安全层** | `firmware/servo/` | **零 HAL 依赖**（通过 `bsp/`、`comm/`、`foc/` 交互） | `servo_app.h/.c` 管理状态机与 `g_servo` 遥测；`servo_fault.h/.c` 管理故障位掩码、首故障锁存、软过流与母线过欠压判定；`servo_openloop.h/.c` 负责 M2 VF 开环 |
+| **纯 C 算法层** | `firmware/foc/`（M2 已落地） | **零 HAL / 零 BSP 依赖**（纯 C99 + `<math.h>`） | Clarke / Park / 反 Park / 7 段式 SVPWM（已落地），后续补电流/速度/位置三环控制，直接由 `tests/` 在主机端编跑单元测试 |
 
 ### 关键板级抽象接口（`firmware/bsp/bsp_power.h`）
 
@@ -41,7 +41,7 @@
 2. 使用 `TIM1_TRGO2 (OC4REF)` 作为双 ADC 注入组外部触发源，采样时刻精确落在**三相下桥共同导通中点**，避开 MOSFET 开关振铃。
 3. `ADC1` 注入组采样 U/W 两相电流，`ADC2` 注入组 Rank 1 采样 V 相电流、Rank 2 采样 `PA0` 母线电压（`47.5 Cycles`）。
 4. 仅由 `ADC2 JEOS` 触发 20 kHz 中断进入 `Servo_App_OnAdcIrq()`；读值前由 `BSP_Power_ReadInjectedRaw()` 先核验并清除 `ADC1 JEOS`，一次完成四路原始码读取，消除主循环阻塞轮询。
-5. M1.2 逻辑分析仪实测中断调试脚脉宽 `542 ns`（占 `50 µs` 周期的 `1.08%`，不含压栈出栈）。
+5. 耗时与实时截止期：M1.2 空载实测中断调试脚脉宽 `542 ns`（`1.08%`）；M2.4 `RUNNING` 态接入 VF 开环与 SVPWM 后实测 `PB9 = 12.75 µs`（占 `50 µs` 周期的 `25.5%`，不含压栈出栈）。因 `TIM1` 中心对齐 `ARR = 4250`、`RepetitionCounter = 0` 且 `CH4 (Pulse = 4249)` 在波峰触发采样，下一拍影子 `CCR` 在波谷 `UEV` 重载，**真实硬实时截止期为 `25.0 µs`**（M3 将通过硬件 CORDIC 与共享三角函数压缩 ISR 至 `< 5 µs`）。
 
 > **为什么选 `TIM1_TRGO2 (OC4REF)` 而不是 `TIM1_CC4`？**  
 > M1.5 重构中专门改用 `OC4REF` 触发双 ADC，确保当故障触发硬件/软件清 `MOE = 0` 封波后，ADC 注入采样与 20 kHz 中断依然持续运行，从而在故障锁存状态下仍可实时观测母线电压与停摆监测。
@@ -61,4 +61,4 @@
 
 - **CPU 异常安全兜底**：`NMI`、`HardFault`、`MemManage`、`BusFault`、`UsageFault` 及 `Error_Handler` 均已补入 `BSP_Power_EmergencyDisablePwm()` 硬关 `MOE`，避免软件跑飞时桥臂直通或失控输出。
 - **双 ADC 并行勘误（ST ES0431 §2.5.11）**：当前 `ADC1`/`ADC2` 独立并行转换窗口存在重叠，M1.5 空载实测静态电流误差在 `±0.04 A` 内；待 M3 带载闭环时评估是否需要错相触发或调整分频。
-- **主机端单测（M2 推进中）**：`firmware/foc/` 将完全独立于 MCU 头文件，配合 `tests/` 在 PC 端做 Clarke/Park/SVPWM 数值边界与对称性回归。
+- **主机端单测（M2 已落地）**：`firmware/foc/` 完全独立于 MCU 头文件，配合 `tests/test_foc.c` 已在 PC 端完成 `11/11` 纯 C 单测（Clarke / Park / SVPWM 数值边界与马鞍波对称性回归）。
