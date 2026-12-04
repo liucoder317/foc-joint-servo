@@ -14,7 +14,7 @@
 | :--- | :--- | :--- | :--- |
 | **启动与胶水层** | `firmware/Core/` | HAL / CMSIS + `servo/` | CubeMX 生成的时钟与外设初始化、中断向量分发；M1.5 重构后 `main.c` 精简至约 224 行，只做初始化和轮询调用 |
 | **板级抽象层（BSP）** | `firmware/bsp/` | **唯一允许直接访问 HAL/寄存器的业务层** | `board_cfg.h` 集中管理硬件参数与阈值；`bsp_power.h/.c` 封装 OPAMP、双 ADC、TIM1 PWM、COMP1+DAC3 Break、LED/调试脚、临界区与滴答时钟（后续补 CAN/UART 底层收发） |
-| **通信协议层** | `firmware/comm/`（M5 计划） | **零 HAL 依赖**（纯字节帧编解码） | Classic CAN（CANopen 对齐 COB-ID / MIT 阻抗 / 位置 / 速度 / 力矩指令帧，M6 扩展 CAN FD 与极简 SDO）与 UART 遥测帧打包/解析，与底层驱动解耦，支持主机端单测 |
+| **通信协议层** | `firmware/comm/`（M5 计划） | **零 HAL 依赖**（纯字节帧编解码） | Classic CAN（500 kbps，`PDO ≤ 8 B` / CiA 402 指令帧，后续按需扩展最小 CANopen 子集或 MIT 阻抗）与 UART 录波导出，与底层驱动解耦，支持主机端单测 |
 | **应用与安全层** | `firmware/servo/` | **零 HAL 依赖**（通过 `bsp/`、`comm/`、`foc/` 交互） | `servo_app.h/.c` 管理状态机与 `g_servo` 遥测；`servo_fault.h/.c` 管理故障位掩码、首故障锁存、软过流与母线过欠压判定；`servo_openloop.h/.c` 负责 M2 VF 开环 |
 | **纯 C 算法层** | `firmware/foc/`（M2 已落地） | **零 HAL / 零 BSP 依赖**（纯 C99 + `<math.h>`） | Clarke / Park / 反 Park / 7 段式 SVPWM（已落地），后续补电流/速度/位置三环控制，直接由 `tests/` 在主机端编跑单元测试 |
 
@@ -38,10 +38,10 @@
 ### 2.1 20 kHz 快环（`50 µs` 周期）
 
 1. `TIM1` 工作在**中心对齐模式 1**（`170 MHz`，`ARR = 4250`，硬件死区 `DTG = 85 ≈ 500 ns`）。
-2. 使用 `TIM1_TRGO2 (OC4REF)` 作为双 ADC 注入组外部触发源，采样时刻精确落在**三相下桥共同导通中点**，避开 MOSFET 开关振铃。
-3. `ADC1` 注入组采样 U/W 两相电流，`ADC2` 注入组 Rank 1 采样 V 相电流、Rank 2 采样 `PA0` 母线电压（`47.5 Cycles`）。
+2. 使用 `TIM1_TRGO2 (OC4REF)` 作为双 ADC 注入组外部触发源，在当前已验证的低压开环占空比范围内采样落于三相下桥共同导通窗口内；注意 `ADC1`（Rank1=U、Rank2=W）与 `ADC2`（Rank1=V、Rank2=Vbus）按 Rank 顺序转换，M3 闭环前须按最晚完成的 W 相采样孔径确定调制上限 `D_max`。
+3. `ADC1` 注入组采样 U/W 两相电流（`6.5 Cycles`），`ADC2` 注入组 Rank 1 采样 V 相电流（`6.5 Cycles`）、Rank 2 采样 `PA0` 母线电压（`47.5 Cycles`），两次转换耗时合计约 `(6.5+12.5+47.5+12.5)/42.5 MHz ≈ 1.86 µs`。
 4. 仅由 `ADC2 JEOS` 触发 20 kHz 中断进入 `Servo_App_OnAdcIrq()`；读值前由 `BSP_Power_ReadInjectedRaw()` 先核验并清除 `ADC1 JEOS`，一次完成四路原始码读取，消除主循环阻塞轮询。
-5. 耗时与实时截止期：M1.2 空载实测中断调试脚脉宽 `542 ns`（`1.08%`）；M2.4 `RUNNING` 态接入 VF 开环与 SVPWM 后实测 `PB9 = 12.75 µs`（占 `50 µs` 周期的 `25.5%`，不含压栈出栈）。因 `TIM1` 中心对齐 `ARR = 4250`、`RepetitionCounter = 0` 且 `CH4 (Pulse = 4249)` 在波峰触发采样，下一拍影子 `CCR` 在波谷 `UEV` 重载，**真实硬实时截止期为 `25.0 µs`**（M3 将通过硬件 CORDIC 与共享三角函数压缩 ISR 至 `< 5 µs`）。
+5. 耗时与实时截止期：M1.2 空载实测应用回调内 `PB9` 脉宽 `542 ns`；M2.4 `RUNNING` 态（`Vq=0` 静止待命工况）实测 `PB9 = 12.75 µs`（从回调入口至遥测写入结束，不含 ADC 转换与压栈出栈）。因 `TIM1` 中心对齐 `ARR = 4250`、`RCR = 0` 且 `CH4 (Pulse = 4249)` 在波峰触发，下一拍影子 `CCR` 在波谷 `UEV` 重载（总半周期 `25.0 µs`），扣除 `ADC2` 转换 `1.86 µs` 后**留给中断入口到最后一次 `CCR` 写入的可用预算 `< 23.2 µs`**；M3 将以“触发→写完 CCR”最大实测耗时与漏更新计数作为硬验收指标，并按实测余量决定是否引入硬件 CORDIC。
 
 > **为什么选 `TIM1_TRGO2 (OC4REF)` 而不是 `TIM1_CC4`？**  
 > M1.5 重构中专门改用 `OC4REF` 触发双 ADC，确保当故障触发硬件/软件清 `MOE = 0` 封波后，ADC 注入采样与 20 kHz 中断依然持续运行，从而在故障锁存状态下仍可实时观测母线电压与停摆监测。
