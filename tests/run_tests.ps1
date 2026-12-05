@@ -1,40 +1,100 @@
 $ErrorActionPreference = "Stop"
 
 $testsDir = $PSScriptRoot
-$focDir = Join-Path $testsDir "..\firmware\foc"
-$servoDir = Join-Path $testsDir "..\firmware\servo"
+$repoRoot = Split-Path -Parent $testsDir
+$focDir = Join-Path $repoRoot "firmware\foc"
+$servoDir = Join-Path $repoRoot "firmware\servo"
+$bspDir = Join-Path $repoRoot "firmware\bsp"
 $buildDir = if ($env:FOC_TEST_BUILD_DIR) { $env:FOC_TEST_BUILD_DIR } else { Join-Path $testsDir "build" }
-$outExe = Join-Path $buildDir "test_foc.exe"
+$outFocExe = Join-Path $buildDir "test_foc.exe"
+$outServoExe = Join-Path $buildDir "test_servo.exe"
 
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 
-$sources = @(Join-Path $testsDir "test_foc.c")
-$sources += Join-Path $servoDir "servo_openloop.c"
-if (Test-Path $focDir) {
-    $focSources = Get-ChildItem -Path $focDir -Filter "*.c" | ForEach-Object { $_.FullName }
-    if ($focSources) {
-        $sources += $focSources
-    }
-}
-
-$gccArgs = @(
+$commonFlags = @(
     "-std=c11",
     "-Wall",
     "-Wextra",
     "-Wdouble-promotion",
-    "-Werror",
+    "-Werror"
+)
+
+# 1. Pure FOC math + open-loop unit tests
+$focSources = @(
+    (Join-Path $testsDir "test_foc.c"),
+    (Join-Path $servoDir "servo_openloop.c")
+)
+if (Test-Path $focDir) {
+    $focFiles = Get-ChildItem -Path $focDir -Filter "*.c" | ForEach-Object { $_.FullName }
+    if ($focFiles) {
+        $focSources += $focFiles
+    }
+}
+
+$focArgs = $commonFlags + @(
     "-I$testsDir",
     "-I$focDir",
     "-I$servoDir"
-) + $sources + @("-o", $outExe, "-lm")
+) + $focSources + @("-o", $outFocExe, "-lm")
 
-Write-Host "[BUILD] gcc $($gccArgs -join ' ')"
-& gcc @gccArgs
+Write-Host "[BUILD] gcc $($focArgs -join ' ')"
+& gcc @focArgs
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
 $outCsv = Join-Path $buildDir "svpwm_saddle.csv"
-Write-Host "[RUN] $outExe $outCsv"
-& $outExe $outCsv
-exit $LASTEXITCODE
+Write-Host "[RUN] $outFocExe $outCsv"
+& $outFocExe $outCsv
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}
+
+# 2. Servo safety state machine, fault latch, and scope unit tests (mocked BSP)
+$servoSources = @(
+    (Join-Path $testsDir "test_servo.c"),
+    (Join-Path $testsDir "mock_bsp.c")
+)
+if (Test-Path $focDir) {
+    $focFiles2 = Get-ChildItem -Path $focDir -Filter "*.c" | ForEach-Object { $_.FullName }
+    if ($focFiles2) {
+        $servoSources += $focFiles2
+    }
+}
+if (Test-Path $servoDir) {
+    $servoFiles = Get-ChildItem -Path $servoDir -Filter "*.c" | ForEach-Object { $_.FullName }
+    if ($servoFiles) {
+        $servoSources += $servoFiles
+    }
+}
+
+$servoArgs = $commonFlags + @(
+    "-I$testsDir",
+    "-I$focDir",
+    "-I$servoDir",
+    "-I$bspDir"
+) + $servoSources + @("-o", $outServoExe, "-lm")
+
+Write-Host "[BUILD] gcc $($servoArgs -join ' ')"
+& gcc @servoArgs
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}
+
+Write-Host "[RUN] $outServoExe"
+& $outServoExe
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}
+
+# 3. Repository architecture, policy, and static analysis checks
+$checkScript = Join-Path $repoRoot "tools\check_repo.py"
+if (Test-Path $checkScript) {
+    Write-Host "[CHECK] python $checkScript"
+    & python $checkScript
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+}
+
+exit 0

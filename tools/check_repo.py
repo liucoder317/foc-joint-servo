@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""Repository architecture, safety boundary, and hygiene checker for foc-joint-servo."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+ALLOWED_FOC_STD_HEADERS = {
+    "math.h",
+    "stdint.h",
+    "stdbool.h",
+    "stddef.h",
+    "string.h",
+    "stdio.h",
+    "float.h",
+    "limits.h",
+}
+
+FORBIDDEN_HAL_HEADERS = {
+    "main.h",
+    "adc.h",
+    "comp.h",
+    "dac.h",
+    "fdcan.h",
+    "gpio.h",
+    "opamp.h",
+    "spi.h",
+    "tim.h",
+    "usart.h",
+}
+
+FORBIDDEN_HAL_PREFIXES = (
+    "stm32g4",
+    "stm32_",
+    "core_cm",
+    "cmsis_",
+)
+
+FORBIDDEN_TECH_PATTERNS = [
+    ("MCSDK header", re.compile(r"\b(?:mc_api|motorcontrol)\.h\b", re.IGNORECASE)),
+    (
+        "CAN FD mode/BRS macro",
+        re.compile(r"\b(?:FDCAN_FRAME_FD_BRS|FDCAN_FRAME_FD_NO_BRS|FDCAN_BRS_ON|FDCAN_MODE_FD)\b"),
+    ),
+]
+
+DOUBLE_MATH_RE = re.compile(r"\b(?:sin|cos|tan|atan2|sqrt|fabs|fmod|hypot|pow)\s*\(")
+BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+
+FORBIDDEN_ARTIFACT_SUFFIXES = (
+    ".o",
+    ".d",
+    ".crf",
+    ".axf",
+    ".hex",
+    ".bin",
+    ".map",
+    ".lst",
+    ".dep",
+    ".lnp",
+    ".htm",
+    ".iex",
+    ".exe",
+)
+
+FORBIDDEN_TRACKED_PATHS = {
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    "firmware/MDK-ARM/build.log",
+    "tools/build_keil.ps1",
+    ".local_leak_patterns.txt",
+}
+
+FORBIDDEN_TRACKED_PREFIXES = (
+    ".codex-tasks/",
+    ".claude/",
+    "datasheets/",
+    "tests/build/",
+    "firmware/MDK-ARM/firmware/",
+)
+
+LOCAL_LEAK_PATTERNS_FILE = ROOT / ".local_leak_patterns.txt"
+
+INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^">]+)[">]')
+USER_CODE_RE = re.compile(r"/\*\s*USER CODE (BEGIN|END)\s+([^\s*]+(?:\s+[^\s*]+)*)\s*\*/")
+
+
+def is_hal_or_cmsis_header(header: str) -> bool:
+    name = pathlib.PurePosixPath(header.replace("\\", "/")).name.lower()
+    if name in FORBIDDEN_HAL_HEADERS:
+        return True
+    return any(name.startswith(prefix) for prefix in FORBIDDEN_HAL_PREFIXES)
+
+
+def check_layer_dependencies(errors: list[str]) -> None:
+    foc_dir = ROOT / "firmware" / "foc"
+    if foc_dir.is_dir():
+        for path in sorted(foc_dir.iterdir()):
+            if path.suffix not in {".c", ".h"}:
+                continue
+            for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                m = INCLUDE_RE.match(line)
+                if not m:
+                    continue
+                inc = pathlib.PurePosixPath(m.group(1).replace("\\", "/")).name
+                if inc not in ALLOWED_FOC_STD_HEADERS and not inc.startswith("foc_"):
+                    errors.append(
+                        f"[LAYER-FOC] {path.relative_to(ROOT)}:{lineno}: forbidden include '{m.group(1)}' "
+                        "(foc/ must stay zero-HAL and zero-BSP)"
+                    )
+
+    servo_dir = ROOT / "firmware" / "servo"
+    if servo_dir.is_dir():
+        for path in sorted(servo_dir.iterdir()):
+            if path.suffix not in {".c", ".h"}:
+                continue
+            for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                m = INCLUDE_RE.match(line)
+                if not m:
+                    continue
+                inc = m.group(1)
+                if is_hal_or_cmsis_header(inc):
+                    errors.append(
+                        f"[LAYER-SERVO] {path.relative_to(ROOT)}:{lineno}: forbidden HAL/Core include '{inc}'"
+                    )
+
+    comm_dir = ROOT / "firmware" / "comm"
+    if comm_dir.is_dir():
+        for path in sorted(comm_dir.iterdir()):
+            if path.suffix not in {".c", ".h"}:
+                continue
+            for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                m = INCLUDE_RE.match(line)
+                if not m:
+                    continue
+                inc = m.group(1)
+                if is_hal_or_cmsis_header(inc) or pathlib.PurePosixPath(inc.replace("\\", "/")).name.startswith("bsp_"):
+                    errors.append(
+                        f"[LAYER-COMM] {path.relative_to(ROOT)}:{lineno}: forbidden HAL/BSP include '{inc}'"
+                    )
+
+
+def extract_c_function_body(text: str, func_name: str) -> str | None:
+    pattern = re.compile(rf"\bvoid\s+{re.escape(func_name)}\s*\(\s*void\s*\)\s*\{{", re.MULTILINE)
+    m = pattern.search(text)
+    if not m:
+        return None
+    depth = 1
+    idx = m.end()
+    while idx < len(text) and depth > 0:
+        ch = text[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        idx += 1
+    if depth != 0:
+        return None
+    return text[m.start() : idx]
+
+
+def check_fault_hard_disable(errors: list[str]) -> None:
+    it_path = ROOT / "firmware" / "Core" / "Src" / "stm32g4xx_it.c"
+    if not it_path.is_file():
+        errors.append("[FAULT-HARD-DISABLE] missing firmware/Core/Src/stm32g4xx_it.c")
+    else:
+        it_text = it_path.read_text(encoding="utf-8", errors="replace")
+        for handler in (
+            "NMI_Handler",
+            "HardFault_Handler",
+            "MemManage_Handler",
+            "BusFault_Handler",
+            "UsageFault_Handler",
+        ):
+            body = extract_c_function_body(it_text, handler)
+            if body is None:
+                errors.append(f"[FAULT-HARD-DISABLE] {it_path.relative_to(ROOT)}: missing {handler}")
+            elif "BSP_Power_EmergencyDisablePwm()" not in body:
+                errors.append(
+                    f"[FAULT-HARD-DISABLE] {it_path.relative_to(ROOT)}: {handler} must call BSP_Power_EmergencyDisablePwm()"
+                )
+
+    main_path = ROOT / "firmware" / "Core" / "Src" / "main.c"
+    if not main_path.is_file():
+        errors.append("[FAULT-HARD-DISABLE] missing firmware/Core/Src/main.c")
+    else:
+        main_text = main_path.read_text(encoding="utf-8", errors="replace")
+        body = extract_c_function_body(main_text, "Error_Handler")
+        if body is None:
+            errors.append(f"[FAULT-HARD-DISABLE] {main_path.relative_to(ROOT)}: missing Error_Handler")
+        elif "BSP_Power_EmergencyDisablePwm()" not in body:
+            errors.append(
+                f"[FAULT-HARD-DISABLE] {main_path.relative_to(ROOT)}: Error_Handler must call BSP_Power_EmergencyDisablePwm()"
+            )
+
+
+def check_forbidden_tech_and_cubemx_markers(errors: list[str]) -> None:
+    for sub in ("foc", "servo", "bsp", "comm", "Core"):
+        sub_dir = ROOT / "firmware" / sub
+        if not sub_dir.is_dir():
+            continue
+        for path in sorted(sub_dir.rglob("*")):
+            if path.suffix not in {".c", ".h"}:
+                continue
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            for lineno, line in enumerate(lines, 1):
+                for label, rx in FORBIDDEN_TECH_PATTERNS:
+                    if rx.search(line):
+                        errors.append(f"[TECH-POLICY] {path.relative_to(ROOT)}:{lineno}: forbidden {label}")
+
+    core_dir = ROOT / "firmware" / "Core"
+    if core_dir.is_dir():
+        for path in sorted(core_dir.rglob("*")):
+            if path.suffix not in {".c", ".h"}:
+                continue
+            stack: list[tuple[str, int]] = []
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            for lineno, line in enumerate(lines, 1):
+                m = USER_CODE_RE.search(line)
+                if not m:
+                    continue
+                kind, tag = m.group(1), m.group(2).strip()
+                if kind == "BEGIN":
+                    stack.append((tag, lineno))
+                else:
+                    if not stack or stack[-1][0] != tag:
+                        errors.append(
+                            f"[CUBEMX-USER-CODE] {path.relative_to(ROOT)}:{lineno}: unmatched USER CODE END '{tag}'"
+                        )
+                    else:
+                        stack.pop()
+            for tag, lineno in stack:
+                errors.append(
+                    f"[CUBEMX-USER-CODE] {path.relative_to(ROOT)}:{lineno}: unclosed USER CODE BEGIN '{tag}'"
+                )
+
+
+def strip_c_comments(text: str) -> str:
+    no_block = BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    return LINE_COMMENT_RE.sub("", no_block)
+
+
+def check_isr_and_float_discipline(errors: list[str]) -> None:
+    app_path = ROOT / "firmware" / "servo" / "servo_app.c"
+    if app_path.is_file():
+        app_text = strip_c_comments(app_path.read_text(encoding="utf-8", errors="replace"))
+        for isr_fn in ("Servo_App_OnAdcIrq", "Servo_App_OnBreakIrq"):
+            body = extract_c_function_body(app_text, isr_fn)
+            if body and "BSP_Uart_WriteBlocking" in body:
+                errors.append(f"[ISR-SAFETY] {app_path.relative_to(ROOT)}: {isr_fn} must not call BSP_Uart_WriteBlocking")
+
+    for sub in ("foc", "servo"):
+        sub_dir = ROOT / "firmware" / sub
+        if not sub_dir.is_dir():
+            continue
+        for path in sorted(sub_dir.glob("*.c")):
+            cleaned = strip_c_comments(path.read_text(encoding="utf-8", errors="replace"))
+            for lineno, line in enumerate(cleaned.splitlines(), 1):
+                m = DOUBLE_MATH_RE.search(line)
+                if m:
+                    errors.append(
+                        f"[FLOAT-ONLY] {path.relative_to(ROOT)}:{lineno}: double-precision math '{m.group(0)}' "
+                        "(use *f variant)"
+                    )
+
+
+def check_git_hygiene_and_leaks(errors: list[str]) -> None:
+    lic_path = ROOT / "LICENSE"
+    if not lic_path.is_file():
+        errors.append("[LICENSE] missing root LICENSE file")
+    else:
+        lic_txt = lic_path.read_text(encoding="utf-8", errors="replace")
+        if "MIT License" not in lic_txt or "liucoder317" not in lic_txt:
+            errors.append("[LICENSE] LICENSE must retain MIT License and copyright holder liucoder317")
+
+    if not (ROOT / ".git").exists():
+        return
+
+    diff_drivers = subprocess.run(
+        ["git", "-C", str(ROOT), "status", "--porcelain", "--", "firmware/Drivers"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if diff_drivers.returncode == 0 and diff_drivers.stdout.strip():
+        errors.append(
+            "[DRIVERS-PROTECT] firmware/Drivers/ has modifications (ST files & license headers must stay untouched)"
+        )
+
+    ls_res = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if ls_res.returncode != 0:
+        errors.append(f"[GIT] git ls-files failed: {ls_res.stderr.strip()}")
+        return
+
+    private_leak_strings: list[str] = []
+    if LOCAL_LEAK_PATTERNS_FILE.is_file():
+        for raw_ln in LOCAL_LEAK_PATTERNS_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
+            pat = raw_ln.strip()
+            if pat and not pat.startswith("#"):
+                private_leak_strings.append(pat)
+
+    for rel in ls_res.stdout.splitlines():
+        rel_norm = rel.replace("\\", "/")
+        if rel_norm in FORBIDDEN_TRACKED_PATHS or any(rel_norm.startswith(p) for p in FORBIDDEN_TRACKED_PREFIXES):
+            errors.append(f"[TRACKED-FORBIDDEN] '{rel_norm}' must not be tracked in git")
+            continue
+        if rel_norm.lower().endswith(FORBIDDEN_ARTIFACT_SUFFIXES):
+            errors.append(f"[TRACKED-ARTIFACT] build artifact '{rel_norm}' must not be tracked in git")
+            continue
+
+        if not private_leak_strings:
+            continue
+        fpath = ROOT / rel_norm
+        if not fpath.is_file() or fpath.suffix.lower() not in {".c", ".h", ".md", ".ps1", ".py", ".txt"}:
+            continue
+        content = fpath.read_text(encoding="utf-8", errors="replace")
+        for lineno, line in enumerate(content.splitlines(), 1):
+            for secret in private_leak_strings:
+                if secret.lower() in line.lower():
+                    errors.append(f"[PRIVATE-LEAK] {rel_norm}:{lineno}: leaked private reference '{secret}'")
+
+
+def check_cppcheck(errors: list[str]) -> None:
+    cppcheck_bin = shutil.which("cppcheck")
+    if not cppcheck_bin:
+        print("[WARN] cppcheck not found in PATH; skipping static analysis")
+        return
+
+    cmd = [
+        cppcheck_bin,
+        "--error-exitcode=1",
+        "--enable=warning,performance,portability",
+        "--inline-suppr",
+        "--std=c11",
+        "--suppress=missingIncludeSystem",
+        "-Ifirmware/foc",
+        "-Ifirmware/servo",
+        "-Ifirmware/bsp",
+        "firmware/foc",
+        "firmware/servo",
+    ]
+    comm_dir = ROOT / "firmware" / "comm"
+    if comm_dir.is_dir():
+        cmd.extend(["-Ifirmware/comm", "firmware/comm"])
+
+    res = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        detail = (res.stdout + "\n" + res.stderr).strip()
+        errors.append(f"[CPPCHECK] static analysis failed:\n{detail}")
+
+
+def main() -> int:
+    errors: list[str] = []
+    check_layer_dependencies(errors)
+    check_fault_hard_disable(errors)
+    check_forbidden_tech_and_cubemx_markers(errors)
+    check_isr_and_float_discipline(errors)
+    check_git_hygiene_and_leaks(errors)
+    check_cppcheck(errors)
+
+    if errors:
+        for err in errors:
+            print(err, file=sys.stderr)
+        print(f"[CHECK_REPO] FAILED ({len(errors)} issue(s))", file=sys.stderr)
+        return 1
+
+    print("[CHECK_REPO] PASSED (layers, fault hard-disable, policy, CubeMX markers, hygiene, cppcheck)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

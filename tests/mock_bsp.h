@@ -1,0 +1,56 @@
+#ifndef MOCK_BSP_H
+#define MOCK_BSP_H
+
+#include "bsp_power.h"
+#include "bsp_uart.h"
+#include <stdbool.h>
+#include <stdint.h>
+
+#define MOCK_UART_BUF_SIZE (32768U)
+
+typedef struct
+{
+    bool init_analog_ok;
+    BspHwOcpStatus_t hw_ocp_status;
+    BspWaitUevStatus_t uev_status;
+    BspEnableMoeStatus_t moe_status;
+    bool read_injected_ok;
+    bool timing_valid;
+    uint32_t timing_ticks;
+    bool uart_ok;
+
+    uint16_t adc_raw[3];
+    uint16_t vbus_raw;
+
+    bool auto_adc_on_tick;
+    uint32_t tick_ms;
+    uint32_t tick_step_on_get;
+
+    bool moe_enabled;
+    bool fault_led;
+    bool debug_pin;
+    float last_duty[3];
+
+    uint32_t emergency_disable_cnt;
+    uint32_t prepare_pwm_cnt;
+    uint32_t try_enable_moe_cnt;
+    uint32_t wait_uev_cnt;
+    uint32_t set_duty_cnt;
+    uint32_t disable_break_it_cnt;
+    uint32_t barrier_cnt;
+    uint32_t heartbeat_toggle_cnt;
+
+    char uart_buf[MOCK_UART_BUF_SIZE];
+    uint32_t uart_len;
+    uint32_t uart_lines;
+} MockBspState_t;
+
+extern MockBspState_t g_mock_bsp;
+
+void MockBsp_Reset(void);
+void MockBsp_SetVbusVolts(float vbus_v);
+void MockBsp_SetPhaseCurrentRaw(uint16_t u_raw, uint16_t v_raw, uint16_t w_raw);
+void MockBsp_SetTickMs(uint32_t tick_ms);
+void MockBsp_AdvanceMs(uint32_t delta_ms);
+
+#endif /* MOCK_BSP_H */
