@@ -1,503 +1,450 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1520 880" width="1520" height="880">
   <defs>
-    <!-- Subtle Engineering Dot Matrix -->
-    <pattern id="gridDots" width="28" height="28" patternUnits="userSpaceOnUse">
-      <circle cx="2" cy="2" r="1.1" fill="#334155" opacity="0.42"/>
+    <!-- Subtle Light Engineering Dot Matrix -->
+    <pattern id="gridDots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.95" fill="#CBD5E1" opacity="0.45"/>
     </pattern>
 
-    <!-- Ambient Radial Glows (Linear / Stripe Depth) -->
-    <radialGradient id="canvasBg" cx="48%" cy="18%" r="85%">
-      <stop offset="0%" stop-color="#111A2C"/>
-      <stop offset="55%" stop-color="#0B101A"/>
-      <stop offset="100%" stop-color="#070A10"/>
-    </radialGradient>
-    <radialGradient id="glowCyan" cx="50%" cy="0%" r="75%">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="glowEmerald" cx="50%" cy="0%" r="75%">
-      <stop offset="0%" stop-color="#34D399" stop-opacity="0.12"/>
-      <stop offset="100%" stop-color="#34D399" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="glowRose" cx="50%" cy="0%" r="75%">
-      <stop offset="0%" stop-color="#FB7185" stop-opacity="0.12"/>
-      <stop offset="100%" stop-color="#FB7185" stop-opacity="0"/>
-    </radialGradient>
-
-    <!-- Card Glass Gradients -->
-    <linearGradient id="cardGlass" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#182235" stop-opacity="0.96"/>
-      <stop offset="100%" stop-color="#101726" stop-opacity="0.96"/>
-    </linearGradient>
-    <linearGradient id="cardGlassWarm" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#1E1B2E" stop-opacity="0.95"/>
-      <stop offset="100%" stop-color="#141322" stop-opacity="0.95"/>
-    </linearGradient>
-    <linearGradient id="cardGlassGreen" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#122826" stop-opacity="0.96"/>
-      <stop offset="100%" stop-color="#0C1C1B" stop-opacity="0.96"/>
-    </linearGradient>
-    <linearGradient id="cardGlassRose" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#281620" stop-opacity="0.96"/>
-      <stop offset="100%" stop-color="#1A1017" stop-opacity="0.96"/>
-    </linearGradient>
-    <linearGradient id="cardTopShine" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0"/>
-      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.18"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
-    </linearGradient>
-    <linearGradient id="headerBg" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#111827"/>
-      <stop offset="100%" stop-color="#0D1422"/>
-    </linearGradient>
-
-    <!-- Soft Elevation Shadows -->
-    <filter id="cardShadow" x="-12%" y="-12%" width="124%" height="132%">
-      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#020617" flood-opacity="0.52"/>
-    </filter>
-    <filter id="dotGlow" x="-60%" y="-60%" width="220%" height="220%">
-      <feGaussianBlur stdDeviation="3.5" result="b"/>
-      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    <!-- Soft Light Elevation Shadow -->
+    <filter id="cardShadow" x="-8%" y="-8%" width="116%" height="122%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.06"/>
     </filter>
 
-    <!-- Crisp Arrowhead Markers -->
-    <marker id="arrCyan" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#38BDF8"/>
+    <!-- Crisp Arrowhead Markers (High-Contrast Light Theme Palette) -->
+    <marker id="arrTeal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#2E7479"/>
     </marker>
     <marker id="arrEmerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#34D399"/>
+      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#25735B"/>
     </marker>
-    <marker id="arrViolet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#A78BFA"/>
+    <marker id="arrIndigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#4E64A6"/>
     </marker>
-    <marker id="arrRose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#FB7185"/>
+    <marker id="arrCrimson" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#C53030"/>
     </marker>
     <marker id="arrAmber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#FBBF24"/>
+      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#B8731E"/>
     </marker>
     <marker id="arrBlue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#60A5FA"/>
+      <path d="M 0 1.4 L 9 5 L 0 8.6 z" fill="#4473AD"/>
     </marker>
 
     <style>
       .sans { font-family: "Segoe UI", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; }
       .mono { font-family: "Cascadia Code", "Consolas", "JetBrains Mono", monospace; }
-      .h-title { font-size: 22px; font-weight: 700; fill: #F8FAFC; letter-spacing: 0.2px; }
-      .h-sub { font-size: 12.5px; fill: #94A3B8; }
-      .z-lbl { font-size: 12px; font-weight: 700; letter-spacing: 0.8px; }
-      .c-title { font-size: 14px; font-weight: 700; fill: #F1F5F9; text-anchor: middle; }
-      .c-sub { font-size: 11.5px; fill: #94A3B8; text-anchor: middle; }
-      .c-mono { font-size: 11.5px; fill: #CBD5E1; text-anchor: middle; }
-      .sig { font-size: 11px; font-weight: 600; }
-      .pill { font-size: 11.5px; font-weight: 600; fill: #E2E8F0; text-anchor: middle; }
-      .leg { font-size: 12px; fill: #94A3B8; }
+      .h-title { font-size: 22px; font-weight: 700; fill: #0F172A; letter-spacing: 0.2px; }
+      .h-sub { font-size: 12.5px; fill: #475569; }
+      .z-lbl { font-size: 12px; font-weight: 700; letter-spacing: 0.7px; }
+      .c-title { font-size: 14px; font-weight: 700; fill: #0F172A; text-anchor: middle; }
+      .c-title-amber { font-size: 14px; font-weight: 700; fill: #8C4F0E; text-anchor: middle; }
+      .c-title-crimson { font-size: 14px; font-weight: 700; fill: #9B2226; text-anchor: middle; }
+      .c-title-indigo { font-size: 14px; font-weight: 700; fill: #2B407A; text-anchor: middle; }
+      .c-sub { font-size: 11.5px; fill: #475569; text-anchor: middle; }
+      .c-mono { font-size: 11.5px; fill: #334155; text-anchor: middle; }
+      .c-title-inv { font-size: 14px; font-weight: 700; fill: #FFFFFF; text-anchor: middle; }
+      .c-sub-inv { font-size: 11.5px; fill: #E2F2F4; text-anchor: middle; }
+      .c-mono-inv { font-size: 11.5px; fill: #F0F9FA; text-anchor: middle; }
+      .sig { font-size: 11px; font-weight: 700; }
+      .pill { font-size: 11.5px; font-weight: 600; fill: #1E293B; text-anchor: middle; }
+      .leg { font-size: 12px; fill: #334155; font-weight: 500; }
     </style>
   </defs>
 
-  <!-- Outer Frame -->
-  <rect x="2" y="2" width="1516" height="876" rx="22" fill="url(#canvasBg)" stroke="#1E293B" stroke-width="2"/>
-  <rect x="2" y="2" width="1516" height="876" rx="22" fill="url(#gridDots)"/>
+  <!-- Outer Canvas (Crisp White Technical Sheet) -->
+  <rect x="2" y="2" width="1516" height="876" rx="18" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.8"/>
+  <rect x="2" y="2" width="1516" height="876" rx="18" fill="url(#gridDots)"/>
 
   <!-- ======================================================================= -->
   <!-- HEADER BAR -->
   <!-- ======================================================================= -->
-  <path d="M 24 2 L 1496 2 Q 1518 2 1518 24 L 1518 92 L 2 92 L 2 24 Q 2 2 24 2 Z" fill="url(#headerBg)"/>
-  <line x1="2" y1="92" x2="1518" y2="92" stroke="#1E293B" stroke-width="1.5"/>
-  <!-- Accent hairline at very top -->
-  <line x1="240" y1="2.5" x2="1280" y2="2.5" stroke="url(#cardTopShine)" stroke-width="2"/>
+  <path d="M 20 2 L 1500 2 Q 1518 2 1518 20 L 1518 92 L 2 92 L 2 20 Q 2 2 20 2 Z" fill="#FFFFFF"/>
+  <line x1="2" y1="92" x2="1518" y2="92" stroke="#DCE4EC" stroke-width="1.5"/>
 
   <!-- Brand Emblem Dot -->
   <g transform="translate(38, 47)">
-    <circle r="13" fill="#0F172A" stroke="#38BDF8" stroke-width="2.2"/>
-    <circle r="5" fill="#38BDF8" filter="url(#dotGlow)"/>
+    <circle r="13" fill="#EAF4F5" stroke="#2E7479" stroke-width="2.2"/>
+    <circle r="5" fill="#2E7479"/>
   </g>
   <text x="64" y="43" class="sans h-title">foc-joint-servo · 单关节 PMSM FOC 伺服驱动架构</text>
   <text x="64" y="68" class="mono h-sub">STM32G431CBU6 (170 MHz) + FD6288T + 42EM64 PMSM · Pure-C Hand-Written FOC (No MCSDK)</text>
 
   <!-- Spec Pills -->
   <g transform="translate(956, 30)">
-    <rect width="158" height="32" rx="16" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.45"/>
-    <circle cx="18" cy="16" r="4" fill="#38BDF8"/>
+    <rect width="158" height="32" rx="16" fill="#EAF4F5" stroke="#2E7479" stroke-width="1.2"/>
+    <circle cx="18" cy="16" r="4" fill="#2E7479"/>
     <text x="87" y="20" class="mono pill">20 kHz · 500 ns DT</text>
   </g>
   <g transform="translate(1126, 30)">
-    <rect width="166" height="32" rx="16" fill="#0F172A" stroke="#34D399" stroke-opacity="0.45"/>
-    <circle cx="18" cy="16" r="4" fill="#34D399"/>
+    <rect width="166" height="32" rx="16" fill="#EAF5F0" stroke="#25735B" stroke-width="1.2"/>
+    <circle cx="18" cy="16" r="4" fill="#25735B"/>
     <text x="90" y="20" class="mono pill">24 V · 4 A · 4 PP</text>
   </g>
   <g transform="translate(1304, 30)">
-    <rect width="184" height="32" rx="16" fill="#0F172A" stroke="#FB7185" stroke-opacity="0.45"/>
-    <circle cx="18" cy="16" r="4" fill="#FB7185"/>
+    <rect width="184" height="32" rx="16" fill="#FEF2F2" stroke="#C53030" stroke-width="1.2"/>
+    <circle cx="18" cy="16" r="4" fill="#C53030"/>
     <text x="99" y="20" class="mono pill">HW+SW Dual OCP</text>
   </g>
 
   <!-- ======================================================================= -->
   <!-- ZONE 1: HOST & COMM LAYER (Top-Left) -->
   <!-- ======================================================================= -->
-  <rect x="28" y="116" width="232" height="334" rx="16" fill="#111324" fill-opacity="0.76" stroke="#312E81" stroke-width="1.3"/>
-  <rect x="28" y="116" width="232" height="4" rx="2" fill="#818CF8" opacity="0.8"/>
-  <text x="44" y="143" class="mono z-lbl" fill="#A78BFA">HOST &amp; firmware/comm/</text>
+  <rect x="28" y="116" width="232" height="334" rx="14" fill="#F8FAFE" stroke="#C5D2E8" stroke-width="1.4"/>
+  <rect x="28" y="116" width="232" height="4" rx="2" fill="#4E64A6"/>
+  <text x="44" y="143" class="mono z-lbl" fill="#3B518F">HOST &amp; firmware/comm/</text>
   <!-- Planned dot -->
-  <circle cx="242" cy="139" r="4.5" fill="none" stroke="#94A3B8" stroke-width="1.8"/>
+  <circle cx="242" cy="139" r="4.5" fill="#FFFFFF" stroke="#64748B" stroke-width="1.8"/>
 
   <!-- PC Card -->
   <g filter="url(#cardShadow)">
-    <rect x="44" y="156" width="200" height="66" rx="11" fill="url(#cardGlassWarm)" stroke="#4338CA" stroke-opacity="0.55" stroke-width="1.2"/>
-    <line x1="64" y1="156.5" x2="224" y2="156.5" stroke="url(#cardTopShine)" stroke-width="1.2"/>
+    <rect x="44" y="156" width="200" height="66" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.4"/>
     <text x="144" y="180" class="sans c-title">PC 上位机 / 调试端</text>
     <text x="144" y="199" class="mono c-mono">PCAN-USB · Python (tools/)</text>
     <text x="144" y="214" class="sans c-sub">指令下发 / 实时曲线</text>
   </g>
 
-  <!-- Arrow from PC cleanly into firmware/comm/ sub-container top edge (zero text crossing) -->
-  <line x1="144" y1="222" x2="144" y2="241" stroke="#A78BFA" stroke-width="2" marker-end="url(#arrViolet)"/>
+  <!-- Arrow from PC cleanly into firmware/comm/ sub-container top edge -->
+  <line x1="144" y1="222" x2="144" y2="241" stroke="#4E64A6" stroke-width="2" marker-end="url(#arrIndigo)"/>
 
   <!-- Sub-container for MCU firmware/comm/ (Zero HAL) -->
-  <rect x="38" y="244" width="212" height="194" rx="12" fill="#171430" fill-opacity="0.72" stroke="#818CF8" stroke-opacity="0.45" stroke-dasharray="4 3" stroke-width="1.1"/>
-  <text x="144" y="261" class="mono" font-size="10" font-weight="700" fill="#C4B5FD" text-anchor="middle">firmware/comm/ (Zero HAL · M6)</text>
+  <rect x="38" y="244" width="212" height="194" rx="11" fill="#F1F5FC" stroke="#7E95C8" stroke-dasharray="4 3" stroke-width="1.2"/>
+  <text x="144" y="261" class="mono" font-size="10" font-weight="700" fill="#3B518F" text-anchor="middle">firmware/comm/ (Zero HAL · M6)</text>
 
   <!-- Classic CAN Protocol Card -->
   <g filter="url(#cardShadow)">
-    <rect x="46" y="270" width="196" height="74" rx="10" fill="url(#cardGlassWarm)" stroke="#6366F1" stroke-opacity="0.6" stroke-width="1.2"/>
-    <rect x="46" y="282" width="3.5" height="50" rx="1.7" fill="#A78BFA"/>
-    <text x="146" y="296" class="mono c-title" fill="#DDD6FE">Classic CAN 协议</text>
+    <rect x="46" y="270" width="196" height="74" rx="9" fill="#FFFFFF" stroke="#4E64A6" stroke-width="1.3"/>
+    <rect x="46" y="282" width="3.5" height="50" rx="1.7" fill="#4E64A6"/>
+    <text x="146" y="296" class="mono c-title-indigo">Classic CAN 协议</text>
     <text x="146" y="315" class="mono c-sub">SIT1050T · 帧编解码</text>
     <text x="146" y="332" class="sans c-sub">MIT 阻抗 / 位置 / 速度 / 力矩</text>
   </g>
 
   <!-- UART Telemetry Protocol Card -->
   <g filter="url(#cardShadow)">
-    <rect x="46" y="355" width="196" height="74" rx="10" fill="url(#cardGlassWarm)" stroke="#4F46E5" stroke-opacity="0.5" stroke-width="1.2"/>
-    <rect x="46" y="367" width="3.5" height="50" rx="1.7" fill="#818CF8"/>
-    <text x="146" y="383" class="mono c-title" fill="#C7D2FE">UART Telemetry 协议</text>
+    <rect x="46" y="355" width="196" height="74" rx="9" fill="#FFFFFF" stroke="#6278B8" stroke-width="1.3"/>
+    <rect x="46" y="367" width="3.5" height="50" rx="1.7" fill="#6278B8"/>
+    <text x="146" y="383" class="mono c-title-indigo">UART Telemetry 协议</text>
     <text x="146" y="404" class="sans c-sub">实时波形打包 / 故障码上报</text>
   </g>
 
   <!-- ======================================================================= -->
   <!-- ZONE 2: PURE-C FOC ALGORITHM CORE (Top-Center) -->
   <!-- ======================================================================= -->
-  <rect x="292" y="116" width="800" height="334" rx="16" fill="#0D1626" fill-opacity="0.88" stroke="#1E3A5F" stroke-width="1.4"/>
-  <rect x="292" y="116" width="800" height="140" rx="16" fill="url(#glowCyan)"/>
-  <rect x="292" y="116" width="800" height="4" rx="2" fill="#38BDF8" opacity="0.85"/>
-  <text x="312" y="144" class="mono z-lbl" fill="#38BDF8">PURE-C FOC ALGORITHM CORE · firmware/foc/ (Zero HAL · Host gcc Unit-Testable)</text>
-  <rect x="974" y="128" width="102" height="22" rx="11" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.45"/>
-  <text x="1025" y="143" class="mono" font-size="10.5" fill="#7DD3FC" text-anchor="middle">M2~M5 核心</text>
+  <rect x="292" y="116" width="800" height="334" rx="14" fill="#F8FCFC" stroke="#B6D4D7" stroke-width="1.4"/>
+  <rect x="292" y="116" width="800" height="4" rx="2" fill="#2E7479"/>
+  <text x="312" y="144" class="mono z-lbl" fill="#215F64">PURE-C FOC ALGORITHM CORE · firmware/foc/ (Zero HAL · Host gcc Unit-Testable)</text>
+  <rect x="946" y="128" width="130" height="22" rx="11" fill="#E6F3F4" stroke="#2E7479" stroke-width="1.1"/>
+  <text x="1011" y="143" class="mono" font-size="10.5" font-weight="700" fill="#1F575B" text-anchor="middle">M2 已测 · M3~M5</text>
 
   <!-- Summing Junction 1 (Pos) -->
-  <circle cx="324" cy="224" r="10" fill="#0F172A" stroke="#38BDF8" stroke-width="1.8"/>
-  <text x="324" y="228" class="mono" font-size="12" font-weight="700" fill="#7DD3FC" text-anchor="middle">Σ</text>
+  <circle cx="324" cy="224" r="10" fill="#FFFFFF" stroke="#2E7479" stroke-width="1.8"/>
+  <text x="324" y="228" class="mono" font-size="12" font-weight="700" fill="#215F64" text-anchor="middle">Σ</text>
 
-  <!-- Position Loop Card -->
+  <!-- Position Loop Card (Soft Ice-Teal) -->
   <g filter="url(#cardShadow)">
-    <rect x="348" y="182" width="114" height="84" rx="12" fill="url(#cardGlass)" stroke="#1E40AF" stroke-opacity="0.7" stroke-width="1.2"/>
-    <rect x="348" y="196" width="3.5" height="56" rx="1.7" fill="#38BDF8"/>
-    <text x="406" y="209" class="sans c-title">位置环</text>
-    <text x="406" y="229" class="mono c-mono">P / PD</text>
-    <text x="406" y="249" class="mono c-sub">θ* → ω*</text>
+    <rect x="348" y="182" width="114" height="84" rx="10" fill="#EAF4F5" stroke="#2E7479" stroke-width="1.4"/>
+    <text x="405" y="209" class="sans c-title">位置环</text>
+    <text x="405" y="229" class="mono c-mono">P / PD</text>
+    <text x="405" y="249" class="mono c-sub">θ* → ω*</text>
   </g>
 
-  <!-- Speed Loop Card -->
+  <!-- Speed Loop Card (Soft Ice-Teal) -->
   <g filter="url(#cardShadow)">
-    <rect x="488" y="182" width="114" height="84" rx="12" fill="url(#cardGlass)" stroke="#1E40AF" stroke-opacity="0.7" stroke-width="1.2"/>
-    <rect x="488" y="196" width="3.5" height="56" rx="1.7" fill="#38BDF8"/>
-    <text x="546" y="209" class="sans c-title">速度环</text>
-    <text x="546" y="229" class="mono c-mono">PI + 限幅</text>
-    <text x="546" y="249" class="mono c-sub">ω* → iq*</text>
+    <rect x="488" y="182" width="114" height="84" rx="10" fill="#EAF4F5" stroke="#2E7479" stroke-width="1.4"/>
+    <text x="545" y="209" class="sans c-title">速度环</text>
+    <text x="545" y="229" class="mono c-mono">PI + 限幅</text>
+    <text x="545" y="249" class="mono c-sub">ω* → iq*</text>
   </g>
 
-  <!-- Current Loop Hero Card (20 kHz) -->
+  <!-- Current Loop Hero Card (20 kHz — Solid Deep Teal) -->
   <g filter="url(#cardShadow)">
-    <rect x="628" y="178" width="150" height="92" rx="12" fill="url(#cardGlass)" stroke="#38BDF8" stroke-opacity="0.75" stroke-width="1.5"/>
-    <line x1="648" y1="178.5" x2="758" y2="178.5" stroke="url(#cardTopShine)" stroke-width="1.5"/>
-    <rect x="628" y="192" width="4" height="64" rx="2" fill="#38BDF8"/>
-    <text x="704" y="206" class="sans c-title">电流环 (20 kHz)</text>
-    <text x="704" y="227" class="mono c-mono">id*=0 · iq* PI</text>
-    <text x="704" y="248" class="mono c-sub">抗积分饱和 → Vd, Vq</text>
+    <rect x="628" y="178" width="150" height="92" rx="10" fill="#32787D" stroke="#235A5E" stroke-width="1.5"/>
+    <text x="703" y="206" class="sans c-title-inv">电流环 (20 kHz)</text>
+    <text x="703" y="227" class="mono c-mono-inv">id*=0 · iq* PI</text>
+    <text x="703" y="248" class="mono c-sub-inv">抗积分饱和 → Vd, Vq</text>
   </g>
 
-  <!-- Inv Park Card -->
+  <!-- Inv Park Card (Soft Engineering Blue) -->
   <g filter="url(#cardShadow)">
-    <rect x="804" y="182" width="118" height="84" rx="12" fill="url(#cardGlass)" stroke="#2563EB" stroke-opacity="0.65" stroke-width="1.2"/>
-    <rect x="804" y="196" width="3.5" height="56" rx="1.7" fill="#60A5FA"/>
-    <text x="864" y="209" class="sans c-title">反 Park</text>
-    <text x="864" y="229" class="mono c-mono">dq → αβ</text>
-    <text x="864" y="249" class="mono c-sub">Vα, Vβ</text>
+    <rect x="804" y="182" width="118" height="84" rx="10" fill="#EDF4FC" stroke="#4473AD" stroke-width="1.4"/>
+    <text x="863" y="209" class="sans c-title">反 Park</text>
+    <text x="863" y="229" class="mono c-mono">dq → αβ</text>
+    <text x="863" y="249" class="mono c-sub">Vα, Vβ</text>
   </g>
 
-  <!-- SVPWM Hero Card with Micro Hexagon Icon -->
+  <!-- SVPWM Hero Card (Solid Deep Teal with Micro Hexagon Icon) -->
   <g filter="url(#cardShadow)">
-    <rect x="946" y="178" width="128" height="92" rx="12" fill="url(#cardGlass)" stroke="#38BDF8" stroke-opacity="0.75" stroke-width="1.5"/>
-    <line x1="966" y1="178.5" x2="1054" y2="178.5" stroke="url(#cardTopShine)" stroke-width="1.5"/>
-    <polygon points="969.5,200.5 969.5,211.5 960.0,217.0 950.5,211.5 950.5,200.5 960.0,195.0" fill="none" stroke="#38BDF8" stroke-width="1.8" opacity="0.9"/>
-    <circle cx="960" cy="206" r="2.6" fill="#FBBF24"/>
-    <text x="1020" y="211" class="mono c-title">SVPWM</text>
-    <text x="1010" y="233" class="sans c-sub">7 段式空间矢量</text>
-    <text x="1010" y="252" class="mono c-mono">CCR1 / 2 / 3</text>
+    <rect x="946" y="178" width="128" height="92" rx="10" fill="#32787D" stroke="#235A5E" stroke-width="1.5"/>
+    <polygon points="969.5,200.5 969.5,211.5 960.0,217.0 950.5,211.5 950.5,200.5 960.0,195.0" fill="none" stroke="#FFFFFF" stroke-width="1.8" opacity="0.92"/>
+    <circle cx="960" cy="206" r="2.6" fill="#FDE047"/>
+    <text x="1020" y="211" class="mono c-title-inv">SVPWM</text>
+    <text x="1010" y="233" class="sans c-sub-inv">7 段式空间矢量</text>
+    <text x="1010" y="252" class="mono c-mono-inv">CCR1 / 2 / 3</text>
   </g>
 
   <!-- Forward Path Arrows -->
-  <line x1="334" y1="224" x2="345" y2="224" stroke="#38BDF8" stroke-width="2" marker-end="url(#arrCyan)"/>
-  <line x1="462" y1="224" x2="485" y2="224" stroke="#38BDF8" stroke-width="2.2" marker-end="url(#arrCyan)"/>
-  <line x1="602" y1="224" x2="625" y2="224" stroke="#38BDF8" stroke-width="2.2" marker-end="url(#arrCyan)"/>
-  <line x1="778" y1="224" x2="801" y2="224" stroke="#38BDF8" stroke-width="2.2" marker-end="url(#arrCyan)"/>
-  <line x1="922" y1="224" x2="943" y2="224" stroke="#38BDF8" stroke-width="2.2" marker-end="url(#arrCyan)"/>
+  <line x1="334" y1="224" x2="345" y2="224" stroke="#2E7479" stroke-width="2" marker-end="url(#arrTeal)"/>
+  <line x1="462" y1="224" x2="485" y2="224" stroke="#2E7479" stroke-width="2.2" marker-end="url(#arrTeal)"/>
+  <line x1="602" y1="224" x2="625" y2="224" stroke="#2E7479" stroke-width="2.2" marker-end="url(#arrTeal)"/>
+  <line x1="778" y1="224" x2="801" y2="224" stroke="#2E7479" stroke-width="2.2" marker-end="url(#arrTeal)"/>
+  <line x1="922" y1="224" x2="943" y2="224" stroke="#2E7479" stroke-width="2.2" marker-end="url(#arrTeal)"/>
 
-  <!-- Feedback Row inside FOC Core (aligned cleanly with BSP below!) -->
-  <!-- Angle / Speed Hub (x=378..546, center 462) -->
+  <!-- Feedback Row inside FOC Core -->
+  <!-- Angle / Speed Hub (Warm Amber Cream) -->
   <g filter="url(#cardShadow)">
-    <rect x="378" y="344" width="168" height="80" rx="12" fill="url(#cardGlass)" stroke="#D97706" stroke-opacity="0.65" stroke-width="1.2"/>
-    <rect x="378" y="358" width="3.5" height="52" rx="1.7" fill="#FBBF24"/>
-    <text x="462" y="371" class="sans c-title" fill="#FEF3C7">电角度与转速</text>
+    <rect x="378" y="344" width="168" height="80" rx="10" fill="#FDF7ED" stroke="#C2843C" stroke-width="1.5"/>
+    <text x="462" y="371" class="sans c-title-amber">电角度与转速</text>
     <text x="462" y="391" class="mono c-mono">θe = pp·(θm - θ0)</text>
     <text x="462" y="410" class="mono c-sub">sin(θe), cos(θe), ωm</text>
   </g>
 
-  <!-- Park Transform (x=576..692, center 634 — directly below Current Loop!) -->
+  <!-- Park Transform (Soft Engineering Blue) -->
   <g filter="url(#cardShadow)">
-    <rect x="576" y="344" width="120" height="80" rx="12" fill="url(#cardGlass)" stroke="#2563EB" stroke-opacity="0.65" stroke-width="1.2"/>
-    <rect x="576" y="358" width="3.5" height="52" rx="1.7" fill="#60A5FA"/>
+    <rect x="576" y="344" width="120" height="80" rx="10" fill="#EDF4FC" stroke="#4473AD" stroke-width="1.4"/>
     <text x="636" y="371" class="sans c-title">Park 变换</text>
     <text x="636" y="391" class="mono c-mono">αβ → id, iq</text>
     <text x="636" y="410" class="sans c-sub">同步旋转坐标</text>
   </g>
 
-  <!-- Clarke Transform (x=722..874, center 798 — directly above ADC1/2 at x=766!) -->
+  <!-- Clarke Transform (Soft Engineering Blue) -->
   <g filter="url(#cardShadow)">
-    <rect x="722" y="344" width="152" height="80" rx="12" fill="url(#cardGlass)" stroke="#2563EB" stroke-opacity="0.65" stroke-width="1.2"/>
-    <rect x="722" y="358" width="3.5" height="52" rx="1.7" fill="#60A5FA"/>
+    <rect x="722" y="344" width="152" height="80" rx="10" fill="#EDF4FC" stroke="#4473AD" stroke-width="1.4"/>
     <text x="798" y="371" class="sans c-title">Clarke 变换</text>
     <text x="798" y="391" class="mono c-mono">ia, ib, ic → iα, iβ</text>
     <text x="798" y="410" class="sans c-sub">三相静止 → 两相静止</text>
   </g>
 
   <!-- Internal FOC Feedback Routing -->
-  <line x1="722" y1="384" x2="699" y2="384" stroke="#60A5FA" stroke-width="2.2" marker-end="url(#arrBlue)"/>
-  <line x1="546" y1="384" x2="573" y2="384" stroke="#FBBF24" stroke-width="2" marker-end="url(#arrAmber)"/>
+  <line x1="722" y1="384" x2="699" y2="384" stroke="#4473AD" stroke-width="2.2" marker-end="url(#arrBlue)"/>
+  <line x1="546" y1="384" x2="573" y2="384" stroke="#B8731E" stroke-width="2" marker-end="url(#arrAmber)"/>
 
-  <!-- Park -> Current Loop (id, iq) cleanly routed at x=656 -->
-  <path d="M 656 344 L 656 273" fill="none" stroke="#60A5FA" stroke-width="2.2" marker-end="url(#arrBlue)"/>
-  <rect x="662" y="308" width="46" height="18" rx="4" fill="#0D1626"/>
-  <text x="666" y="321" class="mono sig" fill="#93C5FD">id, iq</text>
+  <!-- Park -> Current Loop (id, iq) -->
+  <path d="M 656 344 L 656 273" fill="none" stroke="#4473AD" stroke-width="2.2" marker-end="url(#arrBlue)"/>
+  <rect x="662" y="308" width="46" height="18" rx="4" fill="#FFFFFF" stroke="#BBD0E8" stroke-width="1"/>
+  <text x="685" y="321" class="mono sig" fill="#2B568A" text-anchor="middle">id, iq</text>
 
-  <!-- Angle -> Inv Park / Speed / Pos (clean non-overlapping y=296 bus) -->
-  <path d="M 462 344 L 462.0 308.0 Q 462 300 470.0 300.0 L 855.0 300.0 Q 863 300 863.0 292.0 L 863 269" fill="none" stroke="#FBBF24" stroke-width="2" marker-end="url(#arrAmber)"/>
-  <rect x="742" y="286" width="84" height="18" rx="4" fill="#0D1626"/>
-  <text x="748" y="299" class="mono sig" fill="#FDE68A">sin/cos(θe)</text>
-  <path d="M 462 300 L 537.0 300.0 Q 545 300 545.0 292.0 L 545 269" fill="none" stroke="#FBBF24" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrAmber)"/>
-  <path d="M 462 300 L 413.0 300.0 Q 405 300 405.0 292.0 L 405 269" fill="none" stroke="#FBBF24" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrAmber)"/>
-  <rect x="380" y="286" width="54" height="18" rx="4" fill="#0D1626"/>
-  <text x="386" y="299" class="mono sig" fill="#FDE68A">θm, ωm</text>
+  <!-- Angle -> Inv Park / Speed / Pos (clean non-overlapping y=300 bus) -->
+  <path d="M 462 344 L 462.0 308.0 Q 462 300 470.0 300.0 L 855.0 300.0 Q 863 300 863.0 292.0 L 863 269" fill="none" stroke="#B8731E" stroke-width="2" marker-end="url(#arrAmber)"/>
+  <rect x="740" y="286" width="88" height="18" rx="4" fill="#FFFFFF" stroke="#E2C296" stroke-width="1"/>
+  <text x="784" y="299" class="mono sig" fill="#8C4F0E" text-anchor="middle">sin/cos(θe)</text>
+  <path d="M 462 300 L 537.0 300.0 Q 545 300 545.0 292.0 L 545 269" fill="none" stroke="#B8731E" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrAmber)"/>
+  <path d="M 462 300 L 413.0 300.0 Q 405 300 405.0 292.0 L 405 269" fill="none" stroke="#B8731E" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrAmber)"/>
+  <rect x="378" y="286" width="58" height="18" rx="4" fill="#FFFFFF" stroke="#E2C296" stroke-width="1"/>
+  <text x="407" y="299" class="mono sig" fill="#8C4F0E" text-anchor="middle">θm, ωm</text>
 
   <!-- ======================================================================= -->
   <!-- ZONE 3: POWER STAGE & PMSM PLANT (Right Column) -->
   <!-- ======================================================================= -->
-  <rect x="1136" y="116" width="346" height="476" rx="16" fill="#0C1C1B" fill-opacity="0.88" stroke="#065F46" stroke-width="1.4"/>
-  <rect x="1136" y="116" width="346" height="140" rx="16" fill="url(#glowEmerald)"/>
-  <rect x="1136" y="116" width="346" height="4" rx="2" fill="#34D399" opacity="0.85"/>
-  <text x="1156" y="144" class="mono z-lbl" fill="#34D399">POWER STAGE &amp; PMSM PLANT</text>
-  <circle cx="1462" cy="140" r="4.5" fill="#34D399" filter="url(#dotGlow)"/>
+  <rect x="1136" y="116" width="346" height="476" rx="14" fill="#F7FBF9" stroke="#B5D8C9" stroke-width="1.4"/>
+  <rect x="1136" y="116" width="346" height="4" rx="2" fill="#25735B"/>
+  <text x="1156" y="144" class="mono z-lbl" fill="#1B5E49">POWER STAGE &amp; PMSM PLANT</text>
+  <circle cx="1462" cy="140" r="4.5" fill="#16A34A"/>
 
   <!-- 3-Phase Inverter Card -->
   <g filter="url(#cardShadow)">
-    <rect x="1154" y="168" width="308" height="104" rx="12" fill="url(#cardGlassGreen)" stroke="#10B981" stroke-opacity="0.55" stroke-width="1.3"/>
-    <line x1="1174" y1="168.5" x2="1442" y2="168.5" stroke="url(#cardTopShine)" stroke-width="1.2"/>
+    <rect x="1154" y="168" width="308" height="104" rx="10" fill="#EAF5F0" stroke="#25735B" stroke-width="1.4"/>
     <text x="1308" y="198" class="sans c-title">三相逆变桥 · 栅极驱动</text>
     <text x="1308" y="220" class="mono c-mono">FD6288T + 6× BSC0702LS (60 V)</text>
     <text x="1308" y="241" class="mono c-sub">母线 18~38 V · 3× 5 mΩ 下桥采样</text>
-    <text x="1308" y="260" class="mono" font-size="10.5" fill="#6EE7B7" text-anchor="middle">● M1 功率级波形与保护实测通过</text>
+    <text x="1308" y="260" class="mono" font-size="10.5" font-weight="700" fill="#15803D" text-anchor="middle">● M1~M2 功率级与 VF 真机实测通过</text>
   </g>
 
-  <!-- 42EM64 PMSM Card with Micro Motor Icon -->
+  <!-- 42EM64 PMSM Card (Hero Deep Teal-Emerald Block) -->
   <g filter="url(#cardShadow)">
-    <rect x="1154" y="314" width="308" height="114" rx="12" fill="url(#cardGlassGreen)" stroke="#34D399" stroke-opacity="0.75" stroke-width="1.6"/>
-    <line x1="1174" y1="314.5" x2="1442" y2="314.5" stroke="url(#cardTopShine)" stroke-width="1.5"/>
+    <rect x="1154" y="314" width="308" height="114" rx="10" fill="#2A7562" stroke="#1D594A" stroke-width="1.5"/>
     <!-- Micro Rotor Icon -->
     <g transform="translate(1188, 356)">
-      <circle r="15" fill="none" stroke="#34D399" stroke-width="2" stroke-dasharray="6 3"/>
-      <circle r="7" fill="#0F2922" stroke="#6EE7B7" stroke-width="2"/>
-      <circle r="2.5" fill="#34D399"/>
+      <circle r="15" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-dasharray="6 3"/>
+      <circle r="7" fill="#1D594A" stroke="#A7F3D0" stroke-width="2"/>
+      <circle r="2.5" fill="#FFFFFF"/>
     </g>
-    <text x="1322" y="346" class="sans c-title">42EM64 PMSM 永磁同步电机</text>
-    <text x="1322" y="368" class="mono c-mono">24 V · 4 A · 0.15 N·m · 4 对极</text>
-    <text x="1322" y="389" class="mono c-sub">Rs = 0.23 Ω · Ls = 0.08 mH</text>
-    <text x="1322" y="410" class="sans c-sub">单关节执行器本体</text>
+    <text x="1322" y="346" class="sans c-title-inv">42EM64 PMSM 永磁同步电机</text>
+    <text x="1322" y="368" class="mono c-mono-inv">24 V · 4 A · 0.15 N·m · 4 对极</text>
+    <text x="1322" y="389" class="mono c-sub-inv">Rs = 0.23 Ω · Ls = 0.08 mH</text>
+    <text x="1322" y="410" class="sans c-sub-inv">单关节执行器本体</text>
   </g>
 
-  <!-- Dual Encoder Card -->
+  <!-- Dual Encoder Card (Warm Amber Cream) -->
   <g filter="url(#cardShadow)">
-    <rect x="1154" y="470" width="308" height="100" rx="12" fill="url(#cardGlass)" stroke="#D97706" stroke-opacity="0.65" stroke-width="1.3"/>
-    <rect x="1154" y="484" width="3.5" height="72" rx="1.7" fill="#FBBF24"/>
-    <text x="1308" y="500" class="sans c-title" fill="#FEF3C7">双接口角度编码器</text>
+    <rect x="1154" y="470" width="308" height="100" rx="10" fill="#FDF7ED" stroke="#C2843C" stroke-width="1.5"/>
+    <text x="1308" y="500" class="sans c-title-amber">双接口角度编码器</text>
     <text x="1308" y="522" class="mono c-mono">SPI (KTH7823) / ABZ (1024 PPR)</text>
     <text x="1308" y="544" class="sans c-sub">零位 / 方向 / 极对数自动校准 (M4)</text>
   </g>
 
   <!-- Vertical Plant Links -->
-  <line x1="1308" y1="272" x2="1308" y2="311" stroke="#34D399" stroke-width="3" marker-end="url(#arrEmerald)"/>
-  <text x="1320" y="297" class="mono sig" fill="#6EE7B7">U / V / W 三相功率</text>
-  <line x1="1308" y1="428" x2="1308" y2="467" stroke="#FBBF24" stroke-width="2.2" stroke-dasharray="5 3" marker-end="url(#arrAmber)"/>
-  <text x="1320" y="452" class="mono sig" fill="#FDE68A">同轴机械角 θm</text>
+  <line x1="1308" y1="272" x2="1308" y2="311" stroke="#25735B" stroke-width="2.8" marker-end="url(#arrEmerald)"/>
+  <text x="1320" y="297" class="mono sig" fill="#1B5E49">U / V / W 三相功率</text>
+  <line x1="1308" y1="428" x2="1308" y2="467" stroke="#B8731E" stroke-width="2.2" stroke-dasharray="5 3" marker-end="url(#arrAmber)"/>
+  <text x="1320" y="452" class="mono sig" fill="#8C4F0E">同轴机械角 θm</text>
 
   <!-- ======================================================================= -->
-  <!-- ZONE 4: SAFETY & STATE MACHINE (Bottom-Left) -->
+  <!-- ZONE 4: SAFETY & STATE MACHINE (Bottom-Left, aligned with Zone 5 rows!) -->
   <!-- ======================================================================= -->
-  <rect x="28" y="500" width="494" height="296" rx="16" fill="#181016" fill-opacity="0.9" stroke="#7F1D1D" stroke-opacity="0.7" stroke-width="1.4"/>
-  <rect x="28" y="500" width="494" height="110" rx="16" fill="url(#glowRose)"/>
-  <rect x="28" y="500" width="494" height="4" rx="2" fill="#FB7185" opacity="0.85"/>
+  <rect x="28" y="500" width="494" height="296" rx="14" fill="#FFF9F9" stroke="#E5BABA" stroke-width="1.4"/>
+  <rect x="28" y="500" width="494" height="4" rx="2" fill="#C54B4B"/>
   <!-- Shield Micro Icon -->
-  <path d="M 46 520 L 54 517 L 62 520 L 62 527 C 62 532 58 535 54 537 C 50 535 46 532 46 527 Z" fill="none" stroke="#FB7185" stroke-width="1.8"/>
-  <text x="72" y="531" class="mono z-lbl" fill="#FB7185">SAFETY &amp; FAULT LATCH · firmware/servo/ (Zero HAL)</text>
-  <circle cx="502" cy="527" r="4.5" fill="#34D399" filter="url(#dotGlow)"/>
+  <path d="M 46 519 L 54 516 L 62 519 L 62 526 C 62 531 58 534 54 536 C 50 534 46 531 46 526 Z" fill="#FEE2E2" stroke="#C53030" stroke-width="1.6"/>
+  <text x="72" y="530" class="mono z-lbl" fill="#A62B2B">SAFETY &amp; FAULT LATCH · firmware/servo/ (Zero HAL)</text>
+  <circle cx="502" cy="526" r="4.5" fill="#16A34A"/>
 
-  <!-- Fault State Machine -->
+  <!-- Fault State Machine (y=546..654) -->
   <g filter="url(#cardShadow)">
-    <rect x="44" y="550" width="222" height="112" rx="12" fill="url(#cardGlassRose)" stroke="#FB7185" stroke-opacity="0.55" stroke-width="1.2"/>
-    <text x="155" y="578" class="mono c-title" fill="#FECDD3">g_servo 状态机</text>
-    <text x="155" y="600" class="mono c-mono">INIT → CAL → RUN → FAULT</text>
-    <text x="155" y="621" class="sans c-sub">首故障码锁存 · 立即清 MOE=0</text>
-    <text x="155" y="641" class="sans c-sub">断波后采样保持不中断</text>
+    <rect x="44" y="546" width="222" height="108" rx="10" fill="#FFFFFF" stroke="#C95858" stroke-width="1.4"/>
+    <text x="155" y="573" class="mono c-title-crimson">g_servo 状态机</text>
+    <text x="155" y="595" class="mono c-mono">INIT → CAL → RUN → FAULT</text>
+    <text x="155" y="616" class="sans c-sub">首故障码锁存 · 立即清 MOE=0</text>
+    <text x="155" y="636" class="sans c-sub">断波后采样保持不中断</text>
   </g>
 
-  <!-- Dual OCP & Vbus -->
+  <!-- Dual OCP & Vbus (y=546..654) -->
   <g filter="url(#cardShadow)">
-    <rect x="282" y="550" width="224" height="112" rx="12" fill="url(#cardGlassRose)" stroke="#F59E0B" stroke-opacity="0.55" stroke-width="1.2"/>
-    <text x="394" y="578" class="sans c-title">两级过流与母线保护</text>
-    <text x="394" y="600" class="mono c-mono">HW Break: W相 +6 A (BKF=15)</text>
-    <text x="394" y="621" class="mono c-mono">SW OCP: 三相 ±5 A</text>
-    <text x="394" y="641" class="mono c-sub">UVP &lt; 18 V · OVP &gt; 32 V</text>
+    <rect x="282" y="546" width="224" height="108" rx="10" fill="#FDF7ED" stroke="#C2843C" stroke-width="1.4"/>
+    <text x="394" y="573" class="sans c-title-amber">两级过流与母线保护</text>
+    <text x="394" y="595" class="mono c-mono">HW Break: W相 +6 A (BKF=15)</text>
+    <text x="394" y="616" class="mono c-mono">SW OCP: 三相 ±5 A / M2 ±3 A</text>
+    <text x="394" y="636" class="mono c-sub">UVP &lt; 18 V · OVP &gt; 32 V</text>
   </g>
 
-  <!-- Calibration Bench Verified Card -->
+  <!-- Calibration Bench Verified Card (y=684..780) -->
   <g filter="url(#cardShadow)">
-    <rect x="44" y="678" width="462" height="100" rx="12" fill="url(#cardGlassRose)" stroke="#FB7185" stroke-opacity="0.4" stroke-width="1.1"/>
-    <text x="275" y="706" class="sans c-title">上电 1024 帧静态零偏校准 · M1 四态回归已实测</text>
-    <text x="275" y="730" class="mono c-mono">空载静态误差 |i_abc| &lt; ±0.04 A · 24 V 母线读数 23.96~23.99 V</text>
-    <text x="275" y="753" class="mono c-sub">COMP1 + DAC3 硬件比较器直连 TIM1_BKIN，硬件微秒级封波</text>
+    <rect x="44" y="684" width="462" height="96" rx="10" fill="#FEF2F2" stroke="#DC8E8E" stroke-width="1.3"/>
+    <text x="275" y="711" class="sans c-title">上电 1024 帧静态零偏校准 · M1 四态回归已实测</text>
+    <text x="275" y="734" class="mono c-mono">空载静态误差 |i_abc| &lt; ±0.04 A · 24 V 母线读数 23.96~23.99 V</text>
+    <text x="275" y="757" class="mono c-sub">COMP1 + DAC3 硬件比较器直连 TIM1_BKIN，硬件微秒级封波</text>
   </g>
 
   <!-- ======================================================================= -->
-  <!-- ZONE 5: STM32G431 BSP PERIPHERALS (Bottom-Center — TOPOLOGY OPTIMIZED!) -->
+  <!-- ZONE 5: STM32G431 BSP PERIPHERALS (Bottom-Center, 30px spacious corridor!) -->
   <!-- ======================================================================= -->
-  <rect x="548" y="500" width="544" height="296" rx="16" fill="#0E1528" fill-opacity="0.92" stroke="#1E3A8A" stroke-opacity="0.75" stroke-width="1.4"/>
-  <rect x="548" y="500" width="544" height="4" rx="2" fill="#60A5FA" opacity="0.85"/>
-  <text x="566" y="531" class="mono z-lbl" fill="#60A5FA">BSP · firmware/bsp/</text>
-  <circle cx="1072" cy="527" r="4.5" fill="#34D399" filter="url(#dotGlow)"/>
+  <rect x="548" y="500" width="544" height="296" rx="14" fill="#F7FAFE" stroke="#BACFE8" stroke-width="1.4"/>
+  <rect x="548" y="500" width="544" height="4" rx="2" fill="#4473AD"/>
+  <text x="566" y="530" class="mono z-lbl" fill="#2D5A91">BSP · firmware/bsp/</text>
+  <circle cx="1072" cy="526" r="4.5" fill="#16A34A"/>
 
-  <!-- LEFT: Dual ADC1/ADC2 (Directly below Clarke at x=766!) -->
+  <!-- LEFT: Dual ADC1/ADC2 (y=546..654) -->
   <g filter="url(#cardShadow)">
-    <rect x="566" y="550" width="248" height="108" rx="12" fill="url(#cardGlass)" stroke="#60A5FA" stroke-opacity="0.6" stroke-width="1.3"/>
-    <rect x="566" y="564" width="3.5" height="80" rx="1.7" fill="#60A5FA"/>
-    <text x="690" y="578" class="mono c-title">Dual ADC1 / ADC2 注入组</text>
-    <text x="690" y="599" class="sans c-sub">对齐下桥共同导通中点采样</text>
-    <text x="690" y="620" class="mono c-mono">M1.2 ISR 脉宽实测 542 ns</text>
-    <text x="690" y="640" class="mono" font-size="10.5" fill="#6EE7B7" text-anchor="middle">● CPU 占用 1.08% (@ 50 µs)</text>
+    <rect x="566" y="546" width="248" height="108" rx="10" fill="#4A7BB5" stroke="#355E90" stroke-width="1.4"/>
+    <text x="690" y="573" class="mono c-title-inv">Dual ADC1 / ADC2 注入组</text>
+    <text x="690" y="594" class="sans c-sub-inv">对齐下桥共同导通中点采样</text>
+    <text x="690" y="615" class="mono c-mono-inv">M1.2 ISR 542 ns · M2.4 VF 12.75 µs</text>
+    <text x="690" y="636" class="mono" font-size="10.5" font-weight="700" fill="#D1FAE5" text-anchor="middle">● 50 µs 周期实时采样实测验收</text>
   </g>
 
-  <!-- RIGHT: TIM1 Complementary PWM (Directly below SVPWM at x=1000 & next to Inverter!) -->
+  <!-- RIGHT: TIM1 Complementary PWM (y=546..654) -->
   <g filter="url(#cardShadow)">
-    <rect x="878" y="550" width="198" height="108" rx="12" fill="url(#cardGlass)" stroke="#38BDF8" stroke-opacity="0.7" stroke-width="1.4"/>
-    <line x1="896" y1="550.5" x2="1058" y2="550.5" stroke="url(#cardTopShine)" stroke-width="1.2"/>
-    <text x="977" y="577" class="mono c-title">TIM1 互补 PWM</text>
+    <rect x="878" y="546" width="198" height="108" rx="10" fill="#32787D" stroke="#235A5E" stroke-width="1.4"/>
+    <text x="977" y="572" class="mono c-title-inv">TIM1 互补 PWM</text>
     <!-- Micro Center-Aligned PWM + Dead-time Waveform -->
-    <path d="M 918 604 L 932 604 L 932 590 L 966 590 L 966 604 L 980 604" fill="none" stroke="#38BDF8" stroke-width="1.8"/>
-    <path d="M 988 590 L 998 590 L 998 604 L 1034 604 L 1034 590 L 1044 590" fill="none" stroke="#34D399" stroke-width="1.8"/>
-    <text x="977" y="624" class="mono c-mono">20 kHz · 500 ns DT</text>
-    <text x="977" y="642" class="mono c-sub">DTG=85 · BKIN 封波</text>
+    <path d="M 918 599 L 932 599 L 932 585 L 966 585 L 966 599 L 980 599" fill="none" stroke="#FFFFFF" stroke-width="1.8"/>
+    <path d="M 988 585 L 998 585 L 998 599 L 1034 599 L 1034 585 L 1044 585" fill="none" stroke="#A7F3D0" stroke-width="1.8"/>
+    <text x="977" y="619" class="mono c-mono-inv">20 kHz · 500 ns DT</text>
+    <text x="977" y="638" class="mono c-sub-inv">DTG=85 · BKIN 封波</text>
   </g>
 
-  <!-- BOTTOM: On-Chip Analog Front-End (OPAMP + COMP + DAC + Vbus) -->
+  <!-- BOTTOM: On-Chip Analog Front-End (y=684..780) -->
   <g filter="url(#cardShadow)">
-    <rect x="566" y="678" width="510" height="100" rx="12" fill="url(#cardGlass)" stroke="#3B82F6" stroke-opacity="0.5" stroke-width="1.2"/>
-    <text x="821" y="705" class="mono c-title">片内模拟前端：OPAMP1/2/3 + COMP1 + DAC3 + PA0 Vbus</text>
-    <text x="821" y="729" class="mono c-mono">运放独立模式 (11 kΩ / 1.5 kΩ = 7.33×, 1.65 V 偏置) · 母线分压 ×26</text>
-    <text x="821" y="752" class="sans c-sub">5 mΩ 采样电阻 → OPAMP 放大 → 同步送入 ADC1/2 与 COMP1 硬件比较器</text>
+    <rect x="566" y="684" width="510" height="96" rx="10" fill="#FFFFFF" stroke="#4473AD" stroke-width="1.4"/>
+    <text x="821" y="710" class="mono c-title">片内模拟前端：OPAMP1/2/3 + COMP1 + DAC3 + PA0 Vbus</text>
+    <text x="821" y="733" class="mono c-mono">运放独立模式 (11 kΩ / 1.5 kΩ = 7.33×, 1.65 V 偏置) · 母线分压 ×26</text>
+    <text x="821" y="756" class="sans c-sub">5 mΩ 采样电阻 → OPAMP 放大 → 同步送入 ADC1/2 与 COMP1 硬件比较器</text>
   </g>
 
-  <!-- TIM1 -> ADC TRGO2 (Clean horizontal arrow RIGHT -> LEFT with generous 64px gap!) -->
-  <line x1="878" y1="604" x2="817" y2="604" stroke="#38BDF8" stroke-width="2.2" marker-end="url(#arrCyan)"/>
-  <text x="846" y="594" class="mono" font-size="11" font-weight="700" fill="#7DD3FC" text-anchor="middle">TRGO2</text>
+  <!-- TIM1 -> ADC TRGO2 -->
+  <line x1="878" y1="600" x2="817" y2="600" stroke="#2E7479" stroke-width="2.2" marker-end="url(#arrTeal)"/>
+  <text x="846" y="590" class="mono" font-size="11" font-weight="700" fill="#215F64" text-anchor="middle">TRGO2</text>
 
   <!-- ======================================================================= -->
   <!-- CLEAN NON-OVERLAPPING INTER-ZONE HIGHWAYS -->
   <!-- ======================================================================= -->
   <!-- CAN -> FOC Core -->
-  <path d="M 244 294 L 266.0 294.0 Q 276 294 276.0 284.0 L 276.0 234.0 Q 276 224 286.0 224.0 L 311 224" fill="none" stroke="#A78BFA" stroke-width="2.2" marker-end="url(#arrViolet)"/>
-  <rect x="258" y="200" width="38" height="17" rx="4" fill="#0B101A"/>
-  <text x="277" y="212" class="mono sig" fill="#C4B5FD" text-anchor="middle">CMD</text>
+  <path d="M 244 294 L 266.0 294.0 Q 276 294 276.0 284.0 L 276.0 234.0 Q 276 224 286.0 224.0 L 311 224" fill="none" stroke="#4E64A6" stroke-width="2.2" marker-end="url(#arrIndigo)"/>
+  <rect x="256" y="199" width="42" height="18" rx="4" fill="#FFFFFF" stroke="#C5D2E8" stroke-width="1"/>
+  <text x="277" y="212" class="mono sig" fill="#3B518F" text-anchor="middle">CMD</text>
 
   <!-- SVPWM -> TIM1 (Straight Vertical Drop!) -->
-  <path d="M 1008 270 L 1008 547" fill="none" stroke="#38BDF8" stroke-width="2.4" marker-end="url(#arrCyan)"/>
-  <rect x="958" y="346" width="100" height="22" rx="5" fill="#0D1626" stroke="#38BDF8" stroke-opacity="0.35"/>
-  <text x="1008" y="361" class="mono sig" fill="#7DD3FC" text-anchor="middle">CCR1/2/3 Duty</text>
+  <path d="M 1008 270 L 1008 543" fill="none" stroke="#2E7479" stroke-width="2.4" marker-end="url(#arrTeal)"/>
+  <rect x="956" y="346" width="104" height="22" rx="5" fill="#FFFFFF" stroke="#8FBEC2" stroke-width="1.1"/>
+  <text x="1008" y="361" class="mono sig" fill="#1F575B" text-anchor="middle">CCR1/2/3 Duty</text>
 
   <!-- TIM1 -> Inverter (Clean Right-Side Vertical Highway!) -->
-  <path d="M 1076 604 L 1102.0 604.0 Q 1114 604 1114.0 592.0 L 1114.0 232.0 Q 1114 220 1126.0 220.0 L 1151 220" fill="none" stroke="#34D399" stroke-width="2.8" marker-end="url(#arrEmerald)"/>
-  <rect x="1084" y="294" width="60" height="22" rx="5" fill="#0B101A" stroke="#34D399" stroke-opacity="0.4"/>
-  <text x="1114" y="309" class="mono sig" fill="#6EE7B7" text-anchor="middle">PWM ×6</text>
+  <path d="M 1076 600 L 1102.0 600.0 Q 1114 600 1114.0 588.0 L 1114.0 232.0 Q 1114 220 1126.0 220.0 L 1151 220" fill="none" stroke="#25735B" stroke-width="2.6" marker-end="url(#arrEmerald)"/>
+  <rect x="1084" y="294" width="60" height="22" rx="5" fill="#FFFFFF" stroke="#8CC4B0" stroke-width="1.1"/>
+  <text x="1114" y="309" class="mono sig" fill="#1B5E49" text-anchor="middle">PWM ×6</text>
 
-  <!-- Inverter Shunts -> OPAMP -->
-  <path d="M 1462 236 L 1484.0 236.0 Q 1496 236 1496.0 248.0 L 1496.0 716.0 Q 1496 728 1484.0 728.0 L 1079 728" fill="none" stroke="#34D399" stroke-width="2.2" marker-end="url(#arrEmerald)"/>
-  <rect x="1186" y="716" width="224" height="22" rx="5" fill="#0B101A" stroke="#34D399" stroke-opacity="0.28"/>
-  <text x="1298" y="731" class="mono sig" fill="#6EE7B7" text-anchor="middle">3× 5 mΩ 下桥采样 + Vbus 分压</text>
+  <!-- Inverter Shunts -> OPAMP (centered on y=732) -->
+  <path d="M 1462 236 L 1484.0 236.0 Q 1496 236 1496.0 248.0 L 1496.0 720.0 Q 1496 732 1484.0 732.0 L 1079 732" fill="none" stroke="#25735B" stroke-width="2.2" marker-end="url(#arrEmerald)"/>
+  <rect x="1186" y="721" width="224" height="22" rx="5" fill="#FFFFFF" stroke="#8CC4B0" stroke-width="1.1"/>
+  <text x="1298" y="736" class="mono sig" fill="#1B5E49" text-anchor="middle">3× 5 mΩ 下桥采样 + Vbus 分压</text>
 
-  <!-- OPAMP -> ADC1/2 -->
-  <path d="M 690 678 L 690 661" fill="none" stroke="#60A5FA" stroke-width="2.2" marker-end="url(#arrBlue)"/>
+  <!-- OPAMP -> ADC1/2 (Spacious 30px vertical channel, clean unobstructed arrowhead at y=657!) -->
+  <path d="M 690 684 L 690 657" fill="none" stroke="#4473AD" stroke-width="2.2" marker-end="url(#arrBlue)"/>
 
-  <!-- ADC1/2 -> Clarke (Straight Vertical Rise!) -->
-  <path d="M 802 550 L 802 427" fill="none" stroke="#60A5FA" stroke-width="2.4" marker-end="url(#arrBlue)"/>
-  <rect x="806" y="434" width="76" height="20" rx="5" fill="#0D1626" stroke="#60A5FA" stroke-opacity="0.35"/>
-  <text x="844" y="448" class="mono sig" fill="#93C5FD" text-anchor="middle">ia, ib, ic</text>
+  <!-- ADC1/2 -> Clarke (Straight Vertical Rise; label cleanly placed in open top area of BSP zone!) -->
+  <path d="M 802 546 L 802 427" fill="none" stroke="#4473AD" stroke-width="2.4" marker-end="url(#arrBlue)"/>
+  <rect x="812" y="514" width="76" height="20" rx="5" fill="#FFFFFF" stroke="#9DBDE0" stroke-width="1.1"/>
+  <text x="850" y="528" class="mono sig" fill="#2B568A" text-anchor="middle">ia, ib, ic</text>
 
-  <!-- Encoder -> Angle Hub (Dedicated Clean Corridor y=476) -->
-  <path d="M 1154 488 L 1132.0 488.0 Q 1126 488 1126.0 482.0 L 1126.0 482.0 Q 1126 476 1120.0 476.0 L 472.0 476.0 Q 462 476 462.0 466.0 L 462 427" fill="none" stroke="#FBBF24" stroke-width="2.2" marker-end="url(#arrAmber)"/>
-  <rect x="524" y="466" width="112" height="20" rx="5" fill="#0B101A" stroke="#FBBF24" stroke-opacity="0.35"/>
-  <text x="580" y="480" class="mono sig" fill="#FDE68A" text-anchor="middle">SPI / ABZ θm</text>
+  <!-- Encoder -> Angle Hub (Dedicated Clean Corridor y=476 with schematic bridge hops over x=1008 & x=802) -->
+  <path d="M 1154 488 L 1132.0 488.0 Q 1126 488 1126.0 482.0 L 1126.0 482.0 Q 1126 476 1120.0 476.0 L 1016 476" fill="none" stroke="#B8731E" stroke-width="2.2"/>
+  <path d="M 1017 476 A 9 9 0 0 0 999 476" fill="none" stroke="#FFFFFF" stroke-width="5.2"/>
+  <path d="M 1016 476 A 8 8 0 0 0 1000 476" fill="none" stroke="#B8731E" stroke-width="2.2"/>
+  <path d="M 1000 476 L 810 476" fill="none" stroke="#B8731E" stroke-width="2.2"/>
+  <path d="M 811 476 A 9 9 0 0 0 793 476" fill="none" stroke="#FFFFFF" stroke-width="5.2"/>
+  <path d="M 810 476 A 8 8 0 0 0 794 476" fill="none" stroke="#B8731E" stroke-width="2.2"/>
+  <path d="M 794 476 L 472.0 476.0 Q 462 476 462.0 466.0 L 462 427" fill="none" stroke="#B8731E" stroke-width="2.2" marker-end="url(#arrAmber)"/>
+  <rect x="524" y="466" width="112" height="20" rx="5" fill="#FFFFFF" stroke="#E2C296" stroke-width="1.1"/>
+  <text x="580" y="480" class="mono sig" fill="#8C4F0E" text-anchor="middle">SPI / ABZ θm</text>
 
-  <!-- OPAMP/COMP1 -> Safety -->
-  <path d="M 566 728 L 509 728" fill="none" stroke="#FB7185" stroke-width="2.2" marker-end="url(#arrRose)"/>
+  <!-- OPAMP/COMP1 -> Safety (centered on y=732) -->
+  <path d="M 566 732 L 509 732" fill="none" stroke="#C53030" stroke-width="2.2" marker-end="url(#arrCrimson)"/>
 
-  <!-- Safety -> TIM1 BKIN (MOE=0 Hardware Break along clean y=668 gap) -->
-  <path d="M 506 668 L 944.5 668.0 Q 948 668 948.0 664.5 L 948 661" fill="none" stroke="#FB7185" stroke-width="2.4" marker-end="url(#arrRose)"/>
-  <rect x="506" y="658" width="54" height="19" rx="5" fill="#181016" stroke="#FB7185" stroke-opacity="0.5"/>
-  <text x="533" y="671" class="mono" font-size="10.5" font-weight="700" fill="#FDA4AF" text-anchor="middle">MOE=0</text>
+  <!-- Safety (Dual OCP Card right edge) -> TIM1 BKIN (MOE=0 Hardware Break with clean schematic bridge hop over x=690!) -->
+  <path d="M 506 626 L 529 626 Q 535 626 535 632 L 535 666 Q 535 672 541 672 L 682 672" fill="none" stroke="#C53030" stroke-width="2.3"/>
+  <!-- White halo + classic semicircular bridge jump over vertical OPAMP->ADC blue line at x=690 -->
+  <path d="M 681 672 A 9 9 0 0 1 699 672" fill="none" stroke="#F7FAFE" stroke-width="5.5"/>
+  <path d="M 682 672 A 8 8 0 0 1 698 672" fill="none" stroke="#C53030" stroke-width="2.3"/>
+  <path d="M 698 672 L 971 672 Q 977 672 977 666 L 977 657" fill="none" stroke="#C53030" stroke-width="2.3" marker-end="url(#arrCrimson)"/>
+  <!-- Clean MOE=0 pill centered in the wide open gap between ADC and TIM1 -->
+  <rect x="818" y="662" width="58" height="20" rx="5" fill="#FEF2F2" stroke="#DC8E8E" stroke-width="1.1"/>
+  <text x="847" y="676" class="mono" font-size="10.5" font-weight="700" fill="#B91C1C" text-anchor="middle">MOE=0</text>
 
   <!-- Safety -> UART -->
-  <path d="M 144 500 L 144 429" fill="none" stroke="#A78BFA" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrViolet)"/>
-  <rect x="152" y="456" width="70" height="18" rx="4" fill="#0B101A"/>
-  <text x="157" y="469" class="mono sig" fill="#C4B5FD">Fault/Log</text>
+  <path d="M 144 500 L 144 429" fill="none" stroke="#4E64A6" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrIndigo)"/>
+  <rect x="150" y="456" width="76" height="18" rx="4" fill="#FFFFFF" stroke="#C5D2E8" stroke-width="1"/>
+  <text x="188" y="469" class="mono sig" fill="#3B518F" text-anchor="middle">Fault/Log</text>
 
   <!-- ======================================================================= -->
   <!-- FOOTER LEGEND BAR -->
   <!-- ======================================================================= -->
-  <line x1="28" y1="820" x2="1492" y2="820" stroke="#1E293B" stroke-width="1.5"/>
+  <line x1="28" y1="820" x2="1492" y2="820" stroke="#DCE4EC" stroke-width="1.5"/>
 
   <g transform="translate(32, 840)">
-    <rect width="12" height="12" rx="3" fill="#A78BFA"/>
+    <rect width="12" height="12" rx="3" fill="#4E64A6"/>
     <text x="19" y="10.5" class="mono leg">firmware/comm/ (通信协议)</text>
   </g>
   <g transform="translate(262, 840)">
-    <rect width="12" height="12" rx="3" fill="#38BDF8"/>
+    <rect width="12" height="12" rx="3" fill="#32787D"/>
     <text x="19" y="10.5" class="mono leg">firmware/foc/ (纯 C 算法)</text>
   </g>
   <g transform="translate(492, 840)">
-    <rect width="12" height="12" rx="3" fill="#FB7185"/>
+    <rect width="12" height="12" rx="3" fill="#C54B4B"/>
     <text x="19" y="10.5" class="mono leg">firmware/servo/ (状态机保护)</text>
   </g>
   <g transform="translate(744, 840)">
-    <rect width="12" height="12" rx="3" fill="#60A5FA"/>
+    <rect width="12" height="12" rx="3" fill="#4A7BB5"/>
     <text x="19" y="10.5" class="mono leg">firmware/bsp/ (外设抽象)</text>
   </g>
   <g transform="translate(972, 840)">
-    <rect width="12" height="12" rx="3" fill="#34D399"/>
+    <rect width="12" height="12" rx="3" fill="#2A7562"/>
     <text x="19" y="10.5" class="mono leg">Power Stage &amp; PMSM</text>
   </g>
   <g transform="translate(1168, 840)">
-    <circle cx="6" cy="6" r="4.5" fill="#34D399"/>
-    <text x="18" y="10.5" class="sans leg">M1 已实测</text>
+    <circle cx="6" cy="6" r="4.5" fill="#16A34A"/>
+    <text x="18" y="10.5" class="sans leg">M0~M2 已实测</text>
   </g>
-  <g transform="translate(1284, 840)">
-    <circle cx="6" cy="6" r="4.5" fill="none" stroke="#94A3B8" stroke-width="1.8"/>
-    <text x="18" y="10.5" class="sans leg">M2~M6 规划中</text>
+  <g transform="translate(1304, 840)">
+    <circle cx="6" cy="6" r="4.5" fill="#FFFFFF" stroke="#64748B" stroke-width="1.8"/>
+    <text x="18" y="10.5" class="sans leg">M3~M7 规划/进行中</text>
   </g>
 </svg>
