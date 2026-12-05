@@ -18,10 +18,24 @@ bool BSP_Power_InitAnalog(void);
 BspHwOcpStatus_t BSP_Power_EnableHwOcp(float w_offset_lsb, float ocp_a, uint16_t *out_dac_code);
 void BSP_Power_DisableBreakIT(void);
 
+typedef enum
+{
+    BSP_MOE_OK = 0,
+    BSP_MOE_TRIPPED,
+    BSP_MOE_TIMEOUT
+} BspEnableMoeStatus_t;
+
+typedef enum
+{
+    BSP_WAIT_UEV_OK = 0,
+    BSP_WAIT_UEV_BREAK,
+    BSP_WAIT_UEV_TIMEOUT
+} BspWaitUevStatus_t;
+
 /* 功率级 PWM 控制（SetDuty 接收 0.0f~1.0f；Prepare 在 MOE=0 下使能 6 路通道，TryEnableMoe 在临界区内单次置 MOE） */
 void BSP_Power_SetDuty(float du, float dv, float dw);
 void BSP_Power_PreparePwm(void);
-bool BSP_Power_TryEnableMoe(void);
+BspEnableMoeStatus_t BSP_Power_TryEnableMoe(void);
 void BSP_Power_EmergencyDisablePwm(void);
 
 /* 一次读出 4 路注入采样（先核验并清除 ADC1 JEOS）：i_raw[0..2]=U/V/W，vbus_raw=母线 */
@@ -35,4 +49,9 @@ uint32_t BSP_Power_GetTickMs(void);
 uint32_t BSP_Power_EnterCritical(void);
 void BSP_Power_ExitCritical(uint32_t primask);
 
+/* 首拍安全等待（只清 UIF 不动 BIF ）、MOE 查询、触发-> 写CCR 耗时测量与内存屏障*/
+BspWaitUevStatus_t BSP_Power_WaitUpdateEvent(uint32_t timeout_ms);
+bool BSP_Power_IsMoeEnabled(void);
+bool BSP_Power_ReadTimingFromTrigger(uint32_t *out_ticks);
+void BSP_Power_MemoryBarrier(void);
 #endif /* BSP_POWER_H */

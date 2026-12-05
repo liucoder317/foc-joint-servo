@@ -1,6 +1,6 @@
 # foc-joint-servo：单关节 FOC 伺服驱动器
 
-> 开发中：已完成 M0、M1、M2（PWM/同步采样/两级保护、纯 C FOC 变换与 SVPWM、11 项 PC 端单测全通过、VF 开环真机正反转实测通过），下一步先过 **M3.0 三道实测门禁**（采样极性、首拍 PWM/`D_max`/限流、256 帧录波与快环时序基线），再进 M3 锁轴电流环。
+> 开发中：已完成 M0、M1、M2 与 **M3.0 三道实测门禁**（采样极性实锤拉正 `BOARD_I_SIGN = -1.0f`、首拍 `UEV` 与 `TIM1->BDTR.MOE` 写后同步修复、256 帧 × 32 B 串口 `921600` 录波及 `18.12 µs < 25.0 µs` 时序基线建立），下一步进入 **M3.1 锁轴电流环 PI 与模型对标**。
 
 在 STM32G431 三相驱动板上用纯 C 手写 FOC，目标实现电流环、速度环、位置环、故障保护和经典 CAN 指令接口，驱动一台 24 V 永磁同步电机（PMSM）作为单个关节。不使用 MCSDK 或代码生成工具生成的控制代码。
 
@@ -13,7 +13,8 @@
 - [x] **M0**：仓库骨架、CubeMX/Keil 工程、时钟与心跳灯验证
 - [x] **M1**：20 kHz 中心对齐 PWM、500 ns 死区、双 ADC 同步采样、零偏校准、过欠压与两级过流、`bsp/`/`servo/` 重构
 - [x] **M2**：Clarke / Park / 反 Park / SVPWM、开环 VF 运行、PC 端单元测试（11/11 通过 + 24 V 真机正反转验收）
-- [ ] **M3.0 & M3**：极性/首拍/`D_max` 门禁、256 帧同步录波、锁轴双向 `Id` 阶跃跟踪与抗饱和、模型对标（按需补开环 `Rs/Ls` 辨识与 CORDIC）
+- [x] **M3.0**：三道前置门禁实测（`BOARD_I_SIGN = -1.0f` 极性/相序拉正、默认 `IDLE` 封波与首拍 `UEV`/`MOE` 同步、`256 帧 × 32 B` UART3 录波与 `18.12 µs` 时序基线）
+- [ ] **M3.1–M3.2**：`foc_pi` 电流环与调制前 `D_max` 等比抗饱和、锁轴双向 `Id` 阶跃跟踪、仿真对标图（按需补开环 `Rs/Ls` 辨识与 CORDIC）
 - [ ] **M4**：单反馈有感速度环（`KTH7823` 上电绝对角对齐 + `TIM4` ABZ 模计数展开），随后补双接口诊断
 - [ ] **M5**：单位置模式、CiA 402 状态机与安全再使能、经典 CAN（500 kbps，`PDO ≤ 8 B`）与命令超时（发布 v1.0；随后补 MIT 阻抗）
 - [ ] **M6**：按需二选一扩展（可复现最小 CANopen 子集 或 双板 500 kbps 经典 CAN 失联/拥塞测试）
@@ -43,9 +44,9 @@
 | 路径 | 说明 |
 | :--- | :--- |
 | `firmware/Core/` | CubeMX 生成的底层初始化与中断入口，`main.c` 仅作胶水调用 |
-| `firmware/bsp/` | 板级抽象：`board_cfg.h`（板级参数与阈值）、`bsp_power.h/.c`（PWM/ADC/COMP/DAC） |
-| `firmware/comm/` | 通信协议层（零 HAL 依赖）：Classic CAN / CiA 402 与 UART 录波编解码（M5 计划） |
-| `firmware/servo/` | 应用与安全层（零 HAL 依赖）：`servo_fault.h/.c`、`servo_openloop.h/.c`、`servo_app.h/.c` |
+| `firmware/bsp/` | 板级抽象：`board_cfg.h`（板级参数与阈值）、`bsp_power.h/.c`（PWM/ADC/COMP/DAC/计时/屏障）、`bsp_uart.h/.c`（`USART3` 安全态导出） |
+| `firmware/comm/` | 通信协议层（零 HAL 依赖）：Classic CAN / CiA 402 帧编解码（M5 计划） |
+| `firmware/servo/` | 应用与安全层（零 HAL 依赖）：`servo_fault.h/.c`、`servo_openloop.h/.c`、`servo_scope.h/.c`、`servo_app.h/.c` |
 | `firmware/foc/` | 纯 C 控制算法（零 HAL 依赖）：`foc_transform.h/.c`、`foc_svpwm.h/.c`，支持 PC 端 `gcc` 单测 |
 | `tests/` | 主机端单元测试：`test_foc.c`、`test_mini.h`、`run_tests.ps1`（当前 11/11 通过） |
 | `tools/` | Python 录波绘图与对标脚本（M3.0 计划） |
@@ -80,6 +81,8 @@ powershell -ExecutionPolicy Bypass -File tests/run_tests.ps1
 | 过流保护 | W 相硬件 Break（`+6 A`，`BKF=15`）+ 三相软过流（M1 `±5 A` / M2 `±3 A`） | 硬件/软件注入均立即清 `MOE = 0` 锁存；叠加故障时首故障码保持不变 |
 | FOC 算法单测 | 纯 C Clarke/Park/SVPWM/开环模块零警告通过 | `gcc -Wall -Wextra -Wdouble-promotion -Werror`，`11/11` 全部通过 |
 | VF 开环真机 | 24 V 带 42EM64 PMSM 安全起转、正反转与调速 | `0.6 V / ±25.13 rad/s` 正反转均丝滑，KCL 误差 `+0.045 A`，保护零误触发 |
+| M3.0 录波与时序基线 | 无电机 24 V 封波保活、首拍 `50%`、`TRGO2→CCR < 25 µs` 与 `921600` CSV | 封波全低且 `PB9` 保活；`50%` 脉宽 `24.5 µs`；峰值 **`18.12 µs`**（余量 `6.88 µs`）；256 帧 CSV 连号零乱码 |
+| M3.0 极性与相序门禁 | `Vd = 0.5 V` 静态矢量（`0°/120°/240°`）实锤极性与相序 | 改号前主相依次为 `-0.612/-0.594/-0.596 A`；设 `BOARD_I_SIGN = -1.0f` 复测 `0°` 得 `+0.617/-0.336/-0.317 A`（KCL `-0.036 A`） |
 
 **6 路中心对齐互补 PWM 与 `DBG_ADC (PB9)` 同步相位：**
 
@@ -95,9 +98,9 @@ powershell -ExecutionPolicy Bypass -File tests/run_tests.ps1
 
 ## 已知问题与边界
 
-- **电流采样极性收口（M3.0 前置门禁）**：已核实原理图为低桥正增益差分采样（与“桥臂流向电机为正”的 FOC 约定方向相反），与 M2.4 反号现象一致；带电进入 M3 电流闭环前须统一符号并做低压固定矢量实测。
-- **双 ADC 并行勘误（ES0431 §2.5.11）**：当前 `ADC1`/`ADC2` 独立并行转换窗口存在重叠，空载静态误差在 `±0.04 A` 内，M3.0 将在封波态补测单/双 ADC 噪声基线。
-- **待补测量与优化**：功率级 `FD6288T` 后端栅极死区（待示波器复测）、M3“ADC 触发 → 最后一次 CCR 写入”最大耗时与漏更新计数（可用预算 `< 23.2 µs`），并按实测余量决定是否引入硬件 CORDIC。
+- **电流采样极性已收口（M3.0 实测）**：已通过低桥正增益原理图及 `0°/120°/240°` 静态矢量实测实锤反号，并在 `board_cfg.h` 统一设为 `BOARD_I_SIGN = -1.0f`（复测 `0°` 为 `+0.617 A`）；W 相 `COMP1` 硬件 Break 对应 FOC 口径下 **`Iw ≈ -6.0 A`**（流回下桥 GND 方向），双向全覆盖由 20 kHz `±3.0 A` 软过流兜底。
+- **双 ADC 并行勘误（ES0431 §2.5.11）**：当前 `ADC1`/`ADC2` 独立并行转换窗口存在重叠（`TIM1 PSC = 0` 不满足同频整数倍规避条件），空载噪声约 `±0.05 A`，待补封波态单/双 ADC 噪声分布对照。
+- **M3.1 闭环前待补与资源边界**：`foc_svpwm.c` 调制前按 `D_max = 0.90` 等比限幅并回传实际电压给 PI 抗饱和；电流矢量上限 `√(Id²+Iq²) ≤ 2.2 A` 与同帧瞬时 `vbus` 喂入；`1024 B` 栈扩至 `0x800` 及阶跃期栈高水位 / 慢环间隔实测；功率级 `FD6288T` 后端栅极死区待示波器复测。
 
 ## 许可证
 

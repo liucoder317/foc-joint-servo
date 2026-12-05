@@ -140,20 +140,49 @@ void BSP_Power_PreparePwm(void)
     TIM1->CCER |= (TIM_CCER_CC1E | TIM_CCER_CC1NE |
                    TIM_CCER_CC2E | TIM_CCER_CC2NE |
                    TIM_CCER_CC3E | TIM_CCER_CC3NE);
+    __DSB();
+    (void)TIM1->CCER;
 }
 
-bool BSP_Power_TryEnableMoe(void)
+BspEnableMoeStatus_t BSP_Power_TryEnableMoe(void)
 {
     if ((__HAL_TIM_GET_FLAG(&htim1, TIM_FLAG_BREAK) != RESET) ||
         (HAL_COMP_GetOutputLevel(&hcomp1) == COMP_OUTPUT_LEVEL_HIGH))
     {
         TIM1->BDTR &= ~TIM_BDTR_MOE;
-        return false;
+        __DSB();
+        return BSP_MOE_TRIPPED;
     }
 
     TIM1->BDTR |= TIM_BDTR_MOE;
     __DSB();
-    return ((TIM1->BDTR & TIM_BDTR_MOE) != 0U);
+    /* 170 MHz 下 APB2 写缓冲与 TIM1 BDTR 同步域存在若干拍延迟，有限次同步回读且联合复核 BIF/COMP */
+    for (uint32_t retry = 0U; retry < 16U; retry++)
+    {
+        if ((__HAL_TIM_GET_FLAG(&htim1, TIM_FLAG_BREAK) != RESET) ||
+            (HAL_COMP_GetOutputLevel(&hcomp1) == COMP_OUTPUT_LEVEL_HIGH))
+        {
+            TIM1->BDTR &= ~TIM_BDTR_MOE;
+            __DSB();
+            return BSP_MOE_TRIPPED;
+        }
+        if ((TIM1->BDTR & TIM_BDTR_MOE) != 0U)
+        {
+            if ((__HAL_TIM_GET_FLAG(&htim1, TIM_FLAG_BREAK) == RESET) &&
+                (HAL_COMP_GetOutputLevel(&hcomp1) == COMP_OUTPUT_LEVEL_LOW))
+            {
+                return BSP_MOE_OK;
+            }
+            TIM1->BDTR &= ~TIM_BDTR_MOE;
+            __DSB();
+            return BSP_MOE_TRIPPED;
+        }
+        __NOP();
+    }
+
+    TIM1->BDTR &= ~TIM_BDTR_MOE;
+    __DSB();
+    return BSP_MOE_TIMEOUT;
 }
 
 void BSP_Power_EmergencyDisablePwm(void)
@@ -217,4 +246,67 @@ void BSP_Power_ExitCritical(uint32_t primask)
     {
         __enable_irq();
     }
+}
+
+BspWaitUevStatus_t BSP_Power_WaitUpdateEvent(uint32_t timeout_ms)
+{
+    uint32_t t0 = HAL_GetTick();
+    /* 只清 UIF，不清 BIF，等待约 25 us 后的下一次硬件 UEV 加载影子 CCR */
+    __HAL_TIM_CLEAR_FLAG(&htim1, TIM_FLAG_UPDATE);
+    __DSB();
+    (void)TIM1->SR;
+
+    while (__HAL_TIM_GET_FLAG(&htim1, TIM_FLAG_UPDATE) == RESET)
+    {
+        if (__HAL_TIM_GET_FLAG(&htim1, TIM_FLAG_BREAK) != RESET)
+        {
+            return BSP_WAIT_UEV_BREAK;
+        }
+        /* 调用方传入 2U 以覆盖最多 1 ms 的 SysTick 相位抖动，保证至少等满 1 ms */
+        if ((HAL_GetTick() - t0) >= timeout_ms)
+        {
+            if (__HAL_TIM_GET_FLAG(&htim1, TIM_FLAG_BREAK) != RESET)
+            {
+                return BSP_WAIT_UEV_BREAK;
+            }
+            return BSP_WAIT_UEV_TIMEOUT;
+        }
+    }
+
+    if (__HAL_TIM_GET_FLAG(&htim1, TIM_FLAG_BREAK) != RESET)
+    {
+        return BSP_WAIT_UEV_BREAK;
+    }
+    return BSP_WAIT_UEV_OK;
+}
+
+bool BSP_Power_IsMoeEnabled(void)
+{
+    return ((RCC->APB2ENR & RCC_APB2ENR_TIM1EN) != 0U &&
+            (TIM1->BDTR & TIM_BDTR_MOE) != 0U);
+}
+
+bool BSP_Power_ReadTimingFromTrigger(uint32_t *out_ticks)
+{
+    /* DIR -> CNT -> DIR 双检，防止读取瞬间恰好跨过波谷翻转 */
+    uint32_t dir1 = (TIM1->CR1 & TIM_CR1_DIR);
+    uint32_t cnt = TIM1->CNT;
+    uint32_t dir2 = (TIM1->CR1 & TIM_CR1_DIR);
+
+    if ((dir1 == 0U) || (dir2 == 0U) || (cnt > BOARD_PWM_ARR))
+    {
+        /* 已跨过谷值回到上升段或正处翻转边界，判超时/无效 */
+        return false;
+    }
+    if (out_ticks != 0)
+    {
+        /* CCR4 = ARR - 1 触发点在上升段波峰前 1 拍，下降段读到 cnt 时已过 ARR + 1 - cnt 拍 */
+        *out_ticks = (BOARD_PWM_ARR + 1U - cnt);
+    }
+
+    return true;
+}
+void BSP_Power_MemoryBarrier(void)
+{
+    __DMB();
 }

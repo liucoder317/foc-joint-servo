@@ -12,18 +12,18 @@
 
 | 层级 | 路径 | 依赖规则 | 核心职责 |
 | :--- | :--- | :--- | :--- |
-| **启动与胶水层** | `firmware/Core/` | HAL / CMSIS + `servo/` | CubeMX 生成的时钟与外设初始化、中断向量分发；M1.5 重构后 `main.c` 精简至约 224 行，只做初始化和轮询调用 |
-| **板级抽象层（BSP）** | `firmware/bsp/` | **唯一允许直接访问 HAL/寄存器的业务层** | `board_cfg.h` 集中管理硬件参数与阈值；`bsp_power.h/.c` 封装 OPAMP、双 ADC、TIM1 PWM、COMP1+DAC3 Break、LED/调试脚、临界区与滴答时钟（后续补 CAN/UART 底层收发） |
-| **通信协议层** | `firmware/comm/`（M5 计划） | **零 HAL 依赖**（纯字节帧编解码） | Classic CAN（500 kbps，`PDO ≤ 8 B` / CiA 402 指令帧，后续按需扩展最小 CANopen 子集或 MIT 阻抗）与 UART 录波导出，与底层驱动解耦，支持主机端单测 |
-| **应用与安全层** | `firmware/servo/` | **零 HAL 依赖**（通过 `bsp/`、`comm/`、`foc/` 交互） | `servo_app.h/.c` 管理状态机与 `g_servo` 遥测；`servo_fault.h/.c` 管理故障位掩码、首故障锁存、软过流与母线过欠压判定；`servo_openloop.h/.c` 负责 M2 VF 开环 |
+| **启动与胶水层** | `firmware/Core/` | HAL / CMSIS + `servo/`（异常向量直调 `bsp/` 为明确例外） | CubeMX 生成的时钟与外设初始化、中断向量分发；`NMI/HardFault/...` 异常向量薄胶水直调 `BSP_Power_EmergencyDisablePwm()` 硬封波；`main.c` 只做初始化和轮询调用 |
+| **板级抽象层（BSP）** | `firmware/bsp/` | **唯一允许直接访问 HAL/寄存器的业务层** | `board_cfg.h` 集中管理硬件参数与阈值；`bsp_power.h/.c` 封装 OPAMP、双 ADC、TIM1 PWM、COMP1+DAC3 Break、LED/调试脚、临界区、计时与屏障；`bsp_uart.h/.c` 封装 `USART3` 安全态发送（后续补 CAN 收发） |
+| **通信协议层** | `firmware/comm/`（M5 计划） | **零 HAL 依赖**（纯字节帧编解码） | Classic CAN（500 kbps，`PDO ≤ 8 B` / CiA 402 指令帧，后续按需扩展最小 CANopen 子集或 MIT 阻抗），与底层驱动解耦，支持主机端单测 |
+| **应用与安全层** | `firmware/servo/` | **零 HAL 依赖**（通过 `bsp/`、`comm/`、`foc/` 交互） | `servo_app.h/.c` 管理五态状态机与 `g_servo` 遥测；`servo_fault.h/.c` 管理故障位掩码、首故障锁存、软过流与母线过欠压判定；`servo_openloop.h/.c` 负责 M2 VF 开环；`servo_scope.h/.c` 负责 256 帧 × 32 B 单缓冲录波与安全态分片 CSV 导出 |
 | **纯 C 算法层** | `firmware/foc/`（M2 已落地） | **零 HAL / 零 BSP 依赖**（纯 C99 + `<math.h>`） | Clarke / Park / 反 Park / 7 段式 SVPWM（已落地），后续补电流/速度/位置三环控制，直接由 `tests/` 在主机端编跑单元测试 |
 
 ### 关键板级抽象接口（`firmware/bsp/bsp_power.h`）
 
-- **模拟前端与功率输出**：`BSP_Power_InitAnalog()`、`BSP_Power_PreparePwm()`、`BSP_Power_TryEnableMoe()`、`BSP_Power_SetDuty(du, dv, dw)`、`BSP_Power_EmergencyDisablePwm()`
+- **模拟前端与功率输出**：`BSP_Power_InitAnalog()`、`BSP_Power_PreparePwm()`、`BSP_Power_TryEnableMoe()`、`BSP_Power_WaitUpdateEvent(timeout_ms)`、`BSP_Power_IsMoeEnabled()`、`BSP_Power_SetDuty(du, dv, dw)`、`BSP_Power_EmergencyDisablePwm()`
 - **硬件过流配置**：`BSP_Power_EnableHwOcp(w_offset_lsb, ocp_a, &dac_code)`、`BSP_Power_DisableBreakIT()`
-- **同步注入读值**：`BSP_Power_ReadInjectedRaw(i_raw[3], &vbus_raw)`
-- **平台无关原语**：`BSP_Power_GetTickMs()`、`BSP_Power_EnterCritical()` / `BSP_Power_ExitCritical()`、`BSP_Power_SetFaultLed()`、`BSP_Power_ToggleHeartbeatLed()`、`BSP_Power_SetDebugPin()`
+- **同步注入读值与计时**：`BSP_Power_ReadInjectedRaw(i_raw[3], &vbus_raw)`、`BSP_Power_ReadTimingFromTrigger(&out_ticks)`
+- **平台无关原语与串口**：`BSP_Power_GetTickMs()`、`BSP_Power_EnterCritical()` / `BSP_Power_ExitCritical()`、`BSP_Power_MemoryBarrier()`、`BSP_Power_SetFaultLed()`、`BSP_Power_ToggleHeartbeatLed()`、`BSP_Power_SetDebugPin()`、`BSP_Uart_WriteBlocking()`（`bsp_uart.h`）
 
 ---
 
@@ -41,19 +41,20 @@
 2. 使用 `TIM1_TRGO2 (OC4REF)` 作为双 ADC 注入组外部触发源，在当前已验证的低压开环占空比范围内采样落于三相下桥共同导通窗口内；注意 `ADC1`（Rank1=U、Rank2=W）与 `ADC2`（Rank1=V、Rank2=Vbus）按 Rank 顺序转换，M3 闭环前须按最晚完成的 W 相采样孔径确定调制上限 `D_max`。
 3. `ADC1` 注入组采样 U/W 两相电流（`6.5 Cycles`），`ADC2` 注入组 Rank 1 采样 V 相电流（`6.5 Cycles`）、Rank 2 采样 `PA0` 母线电压（`47.5 Cycles`），两次转换耗时合计约 `(6.5+12.5+47.5+12.5)/42.5 MHz ≈ 1.86 µs`。
 4. 仅由 `ADC2 JEOS` 触发 20 kHz 中断进入 `Servo_App_OnAdcIrq()`；读值前由 `BSP_Power_ReadInjectedRaw()` 先核验并清除 `ADC1 JEOS`，一次完成四路原始码读取，消除主循环阻塞轮询。
-5. 耗时与实时截止期：M1.2 空载实测应用回调内 `PB9` 脉宽 `542 ns`；M2.4 `RUNNING` 态（`Vq=0` 静止待命工况）实测 `PB9 = 12.75 µs`（从回调入口至遥测写入结束，不含 ADC 转换与压栈出栈）。因 `TIM1` 中心对齐 `ARR = 4250`、`RCR = 0` 且 `CH4 (Pulse = 4249)` 在波峰触发，下一拍影子 `CCR` 在波谷 `UEV` 重载（总半周期 `25.0 µs`），扣除 `ADC2` 转换 `1.86 µs` 后**留给中断入口到最后一次 `CCR` 写入的可用预算 `< 23.2 µs`**；M3 将以“触发→写完 CCR”最大实测耗时与漏更新计数作为硬验收指标，并按实测余量决定是否引入硬件 CORDIC。
+5. 耗时与实时截止期：M1.2 空载实测应用回调内 `PB9` 脉宽 `542 ns`；M2.4 `RUNNING` 态（`Vq=0` 静止待命工况）实测 `PB9 = 12.75 µs`（仅测回调内部至遥测写入，不含 ADC 转换与压栈出栈）。因 `TIM1` 中心对齐 `ARR = 4250`、`RCR = 0` 且 `CH4 (Pulse = 4249)` 在上升段波峰前 1 拍触发，下一拍影子 `CCR` 在波谷 `UEV` 重载（总半周期 `4251 / 170 MHz ≈ 25.0 µs`），扣除 `ADC2` 转换 `1.86 µs` 后从序列完成到谷底约剩 `23.14 µs`。M3.0 新增 `BSP_Power_ReadTimingFromTrigger()` 直接从 `TRGO2` 触发点计拍至写完第 3 路 `CCR`（已含 `1.86 µs` ADC 转换，直接对标 `25.0 µs` 半周期；实测已测工况峰值 `3081 ticks = 18.12 µs`，距 `25.0 µs` 余量 `6.88 µs`，与 M2 `PB9 = 12.75 µs` 起止点不同）。
 
 > **为什么选 `TIM1_TRGO2 (OC4REF)` 而不是 `TIM1_CC4`？**  
 > M1.5 重构中专门改用 `OC4REF` 触发双 ADC，确保当故障触发硬件/软件清 `MOE = 0` 封波后，ADC 注入采样与 20 kHz 中断依然持续运行，从而在故障锁存状态下仍可实时观测母线电压与停摆监测。
 
 ### 2.2 状态机与全局遥测（`firmware/servo/servo_app.h`）
 
-主状态机 `ServoState_t` 分为四个状态：
+主状态机 `ServoState_t` 分为五个状态（M3.0 起默认上电进入封波待机态 `IDLE`）：
 
 1. `SERVO_STATE_INIT`：初始化模拟前端、双 ADC 校准、启动 `TIM1` 触发（此时 `MOE = 0`）。
 2. `SERVO_STATE_CALIBRATING`：零功率状态下采集 `1024` 帧静态电流计算三相零偏（超时 `200 ms`，合法范围 `[1800, 2300] LSB`）。
-3. `SERVO_STATE_RUNNING`：在 `MOE = 0` 下先完成 6 路输出准备、硬件过流使能与母线预检，确认无故障后在临界区内单次调用 `BSP_Power_TryEnableMoe()` 打开功率输出。
-4. `SERVO_STATE_FAULT`：任一故障立即清 `MOE = 0`、点亮故障灯并保持锁存，所有观测字段（`adc_raw`、`i_abc`、`vbus_v`、`fault_mask`、`first_fault` 等）均通过 `g_servo` 供调试器实时核验。
+3. `SERVO_STATE_IDLE`：校准、硬件过流静态检查及母线预检通过后默认进入的安全封波待机态（`MOE = 0`，`pwm_enable_cmd = 0`，20 kHz 采样在线），等待显式使能命令；仅可在 `IDLE` 安全态执行 `USART3` 录波 CSV 分片导出。
+4. `SERVO_STATE_RUNNING`：收到开波请求且不在导出态时，重新执行新鲜采样帧与母线 `[18, 32] V` 预检 → 预置 `50%` 占空比并等待硬件 `UEV` 生效 → 使能 6 路输出 → 短临界区内复核命令与无故障、清零旧电压指令后调用 `BSP_Power_TryEnableMoe()`（写 `MOE = 1` 后有界同步回读并联合复核 `MOE==1 && BIF==0 && COMP1==LOW`）打开功率输出。
+5. `SERVO_STATE_FAULT`：任一故障立即清 `MOE = 0`、清电压指令、点亮故障灯并保持锁存，所有观测字段（`adc_raw`、`i_abc`、`vbus_v`、`fault_mask`、`first_fault`、`timing_ticks_max`、`adc_pair_miss_cnt` 等）均通过 `g_servo` 供调试器实时核验。
 
 ---
 

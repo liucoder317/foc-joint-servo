@@ -38,4 +38,12 @@
 /* 心跳灯周期 */
 #define BOARD_LED_BLINK_MS (500U)
 
+/* M3.0 电流极性，调制边界与录波参数 */
+#define BOARD_I_SIGN (-1.0f)             /* M3.0 门禁1 实测实锤硬件低桥正增益采样与 FOC 约定反号 */
+#define BOARD_TIM1_CLK_HZ (170000000.0f) /* TIM1 计数器时钟频率 */
+#define BOARD_PWM_D_MAX (0.90f)          /* 候选调制上限：峰前/峰后各 2.5us 低桥窗口 */
+#define BOARD_I_CMD_MAX_A (2.2f)         /*统一电流指令上限（低于3.0A 软过流）*/
+#define BOARD_STATIC_MAX_V (0.6f)        /* 门禁1 静态固定矢量测试电压硬上限(V) */
+#define BOARD_SCOPE_FRAMES (256U)        /* 256 帧 @20 khz = 12.8ms*/
+
 #endif /* BOARD_CFG_H */

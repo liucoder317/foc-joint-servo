@@ -1,15 +1,23 @@
 #ifndef SERVO_APP_H
 #define SERVO_APP_H
 
+#include "servo_scope.h"
 #include <stdint.h>
 
 typedef enum
 {
     SERVO_STATE_INIT = 0,
     SERVO_STATE_CALIBRATING,
-    SERVO_STATE_RUNNING,
-    SERVO_STATE_FAULT
+    SERVO_STATE_IDLE,    /* 校准通过后的安全封波待机态（MOE=0，20 kHz 采样运行） */
+    SERVO_STATE_RUNNING, /* 正常开波输出态（MOE=1） */
+    SERVO_STATE_FAULT    /* 故障锁存态（MOE=0，不可软恢复） */
 } ServoState_t;
+
+typedef enum
+{
+    SERVO_MODE_VF = 0,    /* VF 开环旋转矢量 */
+    SERVO_MODE_STATIC_VEC /* 门禁 1：静态固定矢量（Vd @ static_theta） */
+} ServoDriveMode_t;
 
 typedef struct
 {
@@ -17,7 +25,7 @@ typedef struct
     volatile uint16_t adc_raw[3];   /* [0]=U, [1]=V, [2]=W */
     volatile uint16_t vbus_raw;     /* ADC2_IN1 注入 Rank 2 */
     float adc_offset[3];            /* 上电 1024 帧零偏 */
-    volatile float i_abc[3];        /* 三相电流 (A) */
+    volatile float i_abc[3];        /* 三相电流 (A)，已乘 BOARD_I_SIGN */
     volatile float vbus_v;          /* 滤波后母线电压 (V) */
     volatile uint32_t adc_irq_cnt;  /* 20 kHz 注入中断计数 */
     volatile uint32_t brk_irq_cnt;  /* TIM1 Break 中断计数 */
@@ -28,6 +36,21 @@ typedef struct
     volatile float vf_omega_cmd;    /* 实时调试可调：VF 电角速度 (rad/s)，取负即反转 */
     volatile float vf_theta_e;      /* 当前开环电角度 [0, 2*pi) (rad) */
     volatile float duty[3];         /* 当前三相占空比 [0]=U, [1]=V, [2]=W */
+
+    /* M3.0 控制、时序基线与录波遥测 */
+    volatile uint8_t pwm_enable_cmd;        /* Live Watch：默认 0（安全封波 IDLE）；置 1 执行预检并安全开波 */
+    volatile uint8_t scope_cmd;             /* Live Watch：1=Arm 录波，2=安全态导出 CSV（执行后清 0） */
+    volatile uint8_t drive_mode;            /* 0=SERVO_MODE_VF，1=SERVO_MODE_STATIC_VEC */
+    volatile float static_vd_cmd;           /* 静态固定矢量 Vd (V)，硬限幅 [0, BOARD_STATIC_MAX_V] */
+    volatile float static_theta_cmd;        /* 静态固定矢量电角度 (rad)，如 0 / 2.094 / 4.189 */
+    volatile ServoScopeState_t scope_state; /* 录波状态镜像 */
+    volatile uint32_t scope_count;          /* 已录帧数镜像 */
+    volatile uint8_t scope_export_ok;       /* 最近一次导出结果（1=成功，0=失败/未导出） */
+    volatile uint32_t timing_ticks_last;    /* 最近一拍 TRGO2->写CCR 拍数 (170 MHz) */
+    volatile uint32_t timing_ticks_max;     /* 历史峰值拍数（Live Watch 写 0 可清零重测） */
+    volatile uint32_t timing_overrun_cnt;   /* 跨过波谷无效/超时次数 */
+    volatile uint32_t adc_pair_miss_cnt;    /* ReadInjectedRaw 缺 ADC1 JEOS 返回 false 次数 */
+    volatile float timing_max_us;           /* 峰值耗时 (us)，1 ms 慢环换算 */
 } ServoTelemetry_t;
 
 extern ServoTelemetry_t g_servo;

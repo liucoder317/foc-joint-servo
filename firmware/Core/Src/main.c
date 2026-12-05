@@ -23,6 +23,7 @@
 #include "dac.h"
 #include "opamp.h"
 #include "tim.h"
+#include "usart.h"
 #include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
@@ -100,6 +101,7 @@ int main(void)
   MX_ADC2_Init();
   MX_COMP1_Init();
   MX_DAC3_Init();
+  MX_USART3_UART_Init();
   /* USER CODE BEGIN 2 */
   Servo_App_Init();
   /* USER CODE END 2 */
