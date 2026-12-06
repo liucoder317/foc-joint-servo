@@ -78,3 +78,15 @@ FocDuty_t FOC_Svpwm(FocAlphaBeta_t v_ab, float vbus_v)
     out.dw = clamp01(0.5f + (vc - v_mid) * inv_vbus);
     return out;
 }
+
+float FOC_Svpwm_MaxVoltage(float vbus_v, float d_max)
+{
+    if (!isfinite(vbus_v) || !isfinite(d_max) ||
+        (vbus_v < FOC_VBUS_MIN_V) ||
+        (d_max <= 0.5f) || (d_max > 1.0f))
+    {
+        return 0.0f;
+    }
+
+    return vbus_v * FOC_INV_SQRT3 * ((2.0f * d_max) - 1.0f);
+}

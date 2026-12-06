@@ -19,4 +19,12 @@ typedef struct
  */
 FocDuty_t FOC_Svpwm(FocAlphaBeta_t v_ab, float vbus_v);
 
+/**
+ * @brief 计算占空比上限 d_max 对应的 SVPWM 线性电压圆半径上限
+ * @param vbus_v 母线电压，单位 V（< 1 V 或非有限值时返回 0）
+ * @param d_max  允许的最大占空比，范围 (0.5, 1.0]（越界或非有限值时返回 0）
+ * @return 最大合成电压幅值，单位 V（可直接作为 PI 电压圆限幅上限）
+ */
+float FOC_Svpwm_MaxVoltage(float vbus_v, float d_max);
+
 #endif /* FOC_SVPWM_H */

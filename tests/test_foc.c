@@ -1,8 +1,10 @@
 #include "test_mini.h"
 #include "foc_transform.h"
 #include "foc_svpwm.h"
+#include "foc_pi.h"
 #include "servo_openloop.h"
 
+#include <float.h>
 #include <math.h>
 
 #define TEST_PI (3.14159265358979323846f)
@@ -305,6 +307,312 @@ static void test_openloop_invalid_inputs(void)
     }
 }
 
+static void test_pi_linear_integral_and_axis_independence(void)
+{
+    FocPi_t pi_d;
+    FocPi_t pi_q;
+    FOC_Pi_Init(&pi_d, 0.25f, 100.0f);
+    FOC_Pi_Init(&pi_q, 0.50f, 200.0f);
+
+    const float dt_s = 50e-6f;
+    const FocDQ_t i_ref = {1.0f, -2.0f};
+    const FocDQ_t i_meas = {0.0f, 0.0f};
+    FocPiDqOut_t out = {{0.0f, 0.0f}, {0.0f, 0.0f}, false, false};
+
+    /* 连续 10 拍：d 轴每拍 +0.005 V -> 0.05 V；q 轴每拍 -0.02 V -> -0.20 V */
+    for (int k = 0; k < 10; k++)
+    {
+        out = FOC_Pi_StepDQ(&pi_d, &pi_q, i_ref, i_meas, dt_s, 10.0f);
+        ASSERT_TRUE(out.valid);
+        ASSERT_TRUE(!out.saturated);
+    }
+
+    ASSERT_FLOAT_NEAR(pi_d.integ, 0.05f, 1e-6f);
+    ASSERT_FLOAT_NEAR(pi_q.integ, -0.20f, 1e-6f);
+    ASSERT_FLOAT_NEAR(out.v_eff.d, 0.30f, 1e-5f);
+    ASSERT_FLOAT_NEAR(out.v_eff.q, -1.20f, 1e-5f);
+    ASSERT_FLOAT_NEAR(out.v_req.d, out.v_eff.d, 1e-6f);
+    ASSERT_FLOAT_NEAR(out.v_req.q, out.v_eff.q, 1e-6f);
+
+    /* Reset 只清指定轴积分，不影响另一轴 */
+    FOC_Pi_Reset(&pi_d);
+    ASSERT_FLOAT_NEAR(pi_d.integ, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(pi_q.integ, -0.20f, 1e-6f);
+}
+
+static void test_pi_voltage_circle_scaling_and_huge_vector(void)
+{
+    FocPi_t pi_d;
+    FocPi_t pi_q;
+    FOC_Pi_Init(&pi_d, 1.0f, 0.0f);
+    FOC_Pi_Init(&pi_q, 1.0f, 0.0f);
+
+    /* 经典 3-4-5 电压圆缩放至半径 2.5 V -> (1.5, 2.0) V */
+    const FocDQ_t ref34 = {3.0f, 4.0f};
+    const FocDQ_t zero = {0.0f, 0.0f};
+    const FocPiDqOut_t out = FOC_Pi_StepDQ(&pi_d, &pi_q, ref34, zero, 50e-6f, 2.5f);
+
+    ASSERT_TRUE(out.valid);
+    ASSERT_TRUE(out.saturated);
+    ASSERT_FLOAT_NEAR(out.v_req.d, 3.0f, 1e-5f);
+    ASSERT_FLOAT_NEAR(out.v_req.q, 4.0f, 1e-5f);
+    ASSERT_FLOAT_NEAR(out.v_eff.d, 1.5f, 1e-5f);
+    ASSERT_FLOAT_NEAR(out.v_eff.q, 2.0f, 1e-5f);
+    ASSERT_FLOAT_NEAR(hypotf(out.v_eff.d, out.v_eff.q), 2.5f, 1e-5f);
+
+    /* 极大有限矢量 (2.1e38, 2.8e38)：单轴有限但合成模长 3.5e38 > FLT_MAX，验证归一化不溢出 */
+    FOC_Pi_Init(&pi_d, 0.7e38f, 0.0f);
+    FOC_Pi_Init(&pi_q, 0.7e38f, 0.0f);
+    const FocPiDqOut_t huge = FOC_Pi_StepDQ(&pi_d, &pi_q, ref34, zero, 50e-6f, 2.5f);
+
+    ASSERT_TRUE(huge.valid);
+    ASSERT_TRUE(huge.saturated);
+    ASSERT_FLOAT_NEAR(huge.v_eff.d, 1.5f, 1e-4f);
+    ASSERT_FLOAT_NEAR(huge.v_eff.q, 2.0f, 1e-4f);
+}
+
+static void test_pi_anti_windup_freeze_and_unwind(void)
+{
+    FocPi_t pi_d;
+    FocPi_t pi_q;
+    FOC_Pi_Init(&pi_d, 0.5f, 400.0f);
+    FOC_Pi_Init(&pi_q, 0.5f, 400.0f);
+
+    const float dt_s = 50e-6f;
+    const float v_lim = 1.0f;
+
+    /* 1. 正方向顶死 5 拍：积分应死死冻在 0.80 V 不继续累加 */
+    pi_d.integ = 0.80f;
+    for (int k = 0; k < 5; k++)
+    {
+        const FocDQ_t ref = {2.0f, 0.0f};
+        const FocDQ_t meas = {0.0f, 0.0f};
+        const FocPiDqOut_t sat = FOC_Pi_StepDQ(&pi_d, &pi_q, ref, meas, dt_s, v_lim);
+        ASSERT_TRUE(sat.valid);
+        ASSERT_TRUE(sat.saturated);
+        ASSERT_FLOAT_NEAR(sat.v_eff.d, 1.0f, 1e-5f);
+        ASSERT_FLOAT_NEAR(pi_d.integ, 0.80f, 1e-6f);
+    }
+
+    /* 2. 仍处于正饱和（例如母线跌压后 integ=1.30 > v_lim=1.0），一旦误差转负须在首拍立刻退饱和 */
+    pi_d.integ = 1.30f;
+    const FocDQ_t rev_ref = {-0.2f, 0.0f};
+    const FocDQ_t zero = {0.0f, 0.0f};
+    const FocPiDqOut_t unwind = FOC_Pi_StepDQ(&pi_d, &pi_q, rev_ref, zero, dt_s, v_lim);
+    ASSERT_TRUE(unwind.valid);
+    ASSERT_TRUE(unwind.saturated);
+    ASSERT_FLOAT_NEAR(unwind.v_eff.d, 1.0f, 1e-5f);
+    /* delta_id = 400 * (-0.2) * 50e-6 = -0.004 V -> 1.296 V */
+    ASSERT_FLOAT_NEAR(pi_d.integ, 1.296f, 1e-6f);
+
+    /* 3. 退出饱和后，输出应与更新后的 integ + p 一致 */
+    const FocPiDqOut_t linear = FOC_Pi_StepDQ(&pi_d, &pi_q, rev_ref, zero, dt_s, 2.0f);
+    ASSERT_TRUE(linear.valid);
+    ASSERT_TRUE(!linear.saturated);
+    ASSERT_FLOAT_NEAR(pi_d.integ, 1.292f, 1e-6f);
+    ASSERT_FLOAT_NEAR(linear.v_eff.d, -0.10f + 1.292f, 1e-5f);
+
+    /* 4. d 轴负方向顶死 5 拍：积分应冻在 -0.80 V */
+    FOC_Pi_Reset(&pi_q);
+    pi_d.integ = -0.80f;
+    for (int k = 0; k < 5; k++)
+    {
+        const FocDQ_t neg_ref = {-2.0f, 0.0f};
+        const FocPiDqOut_t neg_sat = FOC_Pi_StepDQ(&pi_d, &pi_q, neg_ref, zero, dt_s, v_lim);
+        ASSERT_TRUE(neg_sat.valid);
+        ASSERT_TRUE(neg_sat.saturated);
+        ASSERT_FLOAT_NEAR(neg_sat.v_eff.d, -1.0f, 1e-5f);
+        ASSERT_FLOAT_NEAR(pi_d.integ, -0.80f, 1e-6f);
+    }
+
+    /* 5. d 轴负饱和后，误差转正须在首拍立刻回退 */
+    pi_d.integ = -1.30f;
+    const FocDQ_t pos_rev_ref = {0.2f, 0.0f};
+    const FocPiDqOut_t neg_unwind = FOC_Pi_StepDQ(&pi_d, &pi_q, pos_rev_ref, zero, dt_s, v_lim);
+    ASSERT_TRUE(neg_unwind.valid);
+    ASSERT_TRUE(neg_unwind.saturated);
+    ASSERT_FLOAT_NEAR(neg_unwind.v_eff.d, -1.0f, 1e-5f);
+    ASSERT_FLOAT_NEAR(pi_d.integ, -1.296f, 1e-6f);
+
+    /* 6. q 轴正饱和冻结 5 拍 */
+    FOC_Pi_Reset(&pi_d);
+    pi_q.integ = 0.80f;
+    for (int k = 0; k < 5; k++)
+    {
+        const FocDQ_t q_ref = {0.0f, 2.0f};
+        const FocPiDqOut_t q_sat = FOC_Pi_StepDQ(&pi_d, &pi_q, q_ref, zero, dt_s, v_lim);
+        ASSERT_TRUE(q_sat.valid);
+        ASSERT_TRUE(q_sat.saturated);
+        ASSERT_FLOAT_NEAR(q_sat.v_eff.q, 1.0f, 1e-5f);
+        ASSERT_FLOAT_NEAR(pi_q.integ, 0.80f, 1e-6f);
+    }
+
+    /* 7. 双轴同时饱和：d 轴继续同向推进（冻结），q 轴反向拉回（首拍退饱和） */
+    pi_d.integ = 0.80f;
+    pi_q.integ = 1.30f;
+    const FocDQ_t mixed_ref = {2.0f, -0.2f};
+    const FocPiDqOut_t mixed = FOC_Pi_StepDQ(&pi_d, &pi_q, mixed_ref, zero, dt_s, v_lim);
+    ASSERT_TRUE(mixed.valid);
+    ASSERT_TRUE(mixed.saturated);
+    ASSERT_FLOAT_NEAR(pi_d.integ, 0.80f, 1e-6f);
+    ASSERT_FLOAT_NEAR(pi_q.integ, 1.296f, 1e-6f);
+}
+
+static void assert_pi_invalid_zero_out(FocPiDqOut_t r)
+{
+    ASSERT_TRUE(!r.valid);
+    ASSERT_TRUE(!r.saturated);
+    ASSERT_FLOAT_NEAR(r.v_req.d, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(r.v_req.q, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(r.v_eff.d, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(r.v_eff.q, 0.0f, 0.0f);
+}
+
+static void test_pi_invalid_inputs_preserve_state(void)
+{
+    FOC_Pi_Init(NULL, 1.0f, 1.0f);
+    FOC_Pi_Reset(NULL);
+
+    FocPi_t pi_d;
+    FocPi_t pi_q;
+    FOC_Pi_Init(&pi_d, 0.5f, 100.0f);
+    FOC_Pi_Init(&pi_q, 0.5f, 100.0f);
+    pi_d.integ = 0.42f;
+    pi_q.integ = -0.37f;
+
+    const FocDQ_t ok_ref = {1.0f, 1.0f};
+    const FocDQ_t ok_meas = {0.0f, 0.0f};
+    const FocDQ_t nan_q = {1.0f, NAN};
+    const FocDQ_t inf_d = {INFINITY, 0.0f};
+
+    /* 1. 非法参数：每次调用后立即校验全零输出且两轴积分完全未变 */
+    assert_pi_invalid_zero_out(FOC_Pi_StepDQ(NULL, &pi_q, ok_ref, ok_meas, 50e-6f, 2.0f));
+    ASSERT_FLOAT_NEAR(pi_q.integ, -0.37f, 0.0f);
+
+    assert_pi_invalid_zero_out(FOC_Pi_StepDQ(&pi_d, NULL, ok_ref, ok_meas, 50e-6f, 2.0f));
+    ASSERT_FLOAT_NEAR(pi_d.integ, 0.42f, 0.0f);
+
+    assert_pi_invalid_zero_out(FOC_Pi_StepDQ(&pi_d, &pi_q, nan_q, ok_meas, 50e-6f, 2.0f));
+    ASSERT_FLOAT_NEAR(pi_d.integ, 0.42f, 0.0f);
+    ASSERT_FLOAT_NEAR(pi_q.integ, -0.37f, 0.0f);
+
+    assert_pi_invalid_zero_out(FOC_Pi_StepDQ(&pi_d, &pi_q, ok_ref, inf_d, 50e-6f, 2.0f));
+    ASSERT_FLOAT_NEAR(pi_d.integ, 0.42f, 0.0f);
+    ASSERT_FLOAT_NEAR(pi_q.integ, -0.37f, 0.0f);
+
+    assert_pi_invalid_zero_out(FOC_Pi_StepDQ(&pi_d, &pi_q, ok_ref, ok_meas, -1e-5f, 2.0f));
+    ASSERT_FLOAT_NEAR(pi_d.integ, 0.42f, 0.0f);
+    ASSERT_FLOAT_NEAR(pi_q.integ, -0.37f, 0.0f);
+
+    assert_pi_invalid_zero_out(FOC_Pi_StepDQ(&pi_d, &pi_q, ok_ref, ok_meas, NAN, 2.0f));
+    ASSERT_FLOAT_NEAR(pi_d.integ, 0.42f, 0.0f);
+    ASSERT_FLOAT_NEAR(pi_q.integ, -0.37f, 0.0f);
+
+    assert_pi_invalid_zero_out(FOC_Pi_StepDQ(&pi_d, &pi_q, ok_ref, ok_meas, 50e-6f, 0.0f));
+    ASSERT_FLOAT_NEAR(pi_d.integ, 0.42f, 0.0f);
+    ASSERT_FLOAT_NEAR(pi_q.integ, -0.37f, 0.0f);
+
+    assert_pi_invalid_zero_out(FOC_Pi_StepDQ(&pi_d, &pi_q, ok_ref, ok_meas, 50e-6f, -1.0f));
+    ASSERT_FLOAT_NEAR(pi_d.integ, 0.42f, 0.0f);
+    ASSERT_FLOAT_NEAR(pi_q.integ, -0.37f, 0.0f);
+
+    assert_pi_invalid_zero_out(FOC_Pi_StepDQ(&pi_d, &pi_q, ok_ref, ok_meas, 50e-6f, INFINITY));
+    ASSERT_FLOAT_NEAR(pi_d.integ, 0.42f, 0.0f);
+    ASSERT_FLOAT_NEAR(pi_q.integ, -0.37f, 0.0f);
+
+    /* 2. 有限输入在运算中溢出（q 轴比例项 2 * FLT_MAX -> Inf）：返回全零并保留两轴积分 */
+    pi_q.kp = FLT_MAX;
+    const FocDQ_t ovf_ref = {1.0f, 2.0f};
+    assert_pi_invalid_zero_out(FOC_Pi_StepDQ(&pi_d, &pi_q, ovf_ref, ok_meas, 50e-6f, 2.0f));
+    ASSERT_FLOAT_NEAR(pi_d.integ, 0.42f, 0.0f);
+    ASSERT_FLOAT_NEAR(pi_q.integ, -0.37f, 0.0f);
+    pi_q.kp = 0.5f;
+
+    /* 3. PI 内部参数/状态为 NaN/Inf：返回全零并保护另一轴状态 */
+    pi_d.kp = NAN;
+    assert_pi_invalid_zero_out(FOC_Pi_StepDQ(&pi_d, &pi_q, ok_ref, ok_meas, 50e-6f, 2.0f));
+    ASSERT_FLOAT_NEAR(pi_d.integ, 0.42f, 0.0f);
+    ASSERT_FLOAT_NEAR(pi_q.integ, -0.37f, 0.0f);
+    pi_d.kp = 0.5f;
+
+    pi_q.ki = INFINITY;
+    assert_pi_invalid_zero_out(FOC_Pi_StepDQ(&pi_d, &pi_q, ok_ref, ok_meas, 50e-6f, 2.0f));
+    ASSERT_FLOAT_NEAR(pi_d.integ, 0.42f, 0.0f);
+    ASSERT_FLOAT_NEAR(pi_q.integ, -0.37f, 0.0f);
+    pi_q.ki = 100.0f;
+
+    pi_q.integ = NAN;
+    assert_pi_invalid_zero_out(FOC_Pi_StepDQ(&pi_d, &pi_q, ok_ref, ok_meas, 50e-6f, 2.0f));
+    ASSERT_FLOAT_NEAR(pi_d.integ, 0.42f, 0.0f);
+    pi_q.integ = -0.37f;
+
+    /* 4. dt_s == 0.0f 为合法边界：比例项照常工作，积分不变化 */
+    const FocPiDqOut_t dt0 = FOC_Pi_StepDQ(&pi_d, &pi_q, ok_ref, ok_meas, 0.0f, 5.0f);
+    ASSERT_TRUE(dt0.valid);
+    ASSERT_TRUE(!dt0.saturated);
+    ASSERT_FLOAT_NEAR(pi_d.integ, 0.42f, 0.0f);
+    ASSERT_FLOAT_NEAR(pi_q.integ, -0.37f, 0.0f);
+    ASSERT_FLOAT_NEAR(dt0.v_eff.d, 0.5f + 0.42f, 1e-5f);
+    ASSERT_FLOAT_NEAR(dt0.v_eff.q, 0.5f - 0.37f, 1e-5f);
+}
+
+static void test_svpwm_max_voltage_and_pi_chain(void)
+{
+    const float vbus = 24.0f;
+    const float d_max = 0.90f;
+    const float v_mod_max = FOC_Svpwm_MaxVoltage(vbus, d_max);
+
+    /* 24 / sqrt(3) * (2 * 0.9 - 1) = 11.085125 V */
+    ASSERT_FLOAT_NEAR(v_mod_max, vbus * TEST_INV_SQRT3 * 0.8f, 1e-4f);
+    ASSERT_FLOAT_NEAR(FOC_Svpwm_MaxVoltage(vbus, 1.0f), vbus * TEST_INV_SQRT3, 1e-4f);
+
+    /* 非法边界一律返回 0.0f */
+    ASSERT_FLOAT_NEAR(FOC_Svpwm_MaxVoltage(0.5f, 0.90f), 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(FOC_Svpwm_MaxVoltage(vbus, 0.50f), 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(FOC_Svpwm_MaxVoltage(vbus, 1.01f), 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(FOC_Svpwm_MaxVoltage(NAN, 0.90f), 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(FOC_Svpwm_MaxVoltage(vbus, INFINITY), 0.0f, 0.0f);
+
+    /* 串联验证：FOC_Pi_StepDQ（过饱和）-> FOC_InvPark -> FOC_Svpwm
+       360° 内所有占空比严格落在 [0.10, 0.90]，且线电压 (du - dv) * vbus 与 v_ab 精确一致 */
+    FocPi_t pi_d;
+    FocPi_t pi_q;
+    FOC_Pi_Init(&pi_d, 10.0f, 0.0f);
+    FOC_Pi_Init(&pi_q, 10.0f, 0.0f);
+
+    float min_duty = 1.0f;
+    float max_duty = 0.0f;
+    for (int deg = 0; deg < 360; deg += 3)
+    {
+        const float theta = ((float)deg) * (TEST_PI / 180.0f);
+        const FocDQ_t ref = {3.0f, 4.0f}; /* v_req = (30, 40) V，必然顶到 v_mod_max */
+        const FocDQ_t zero = {0.0f, 0.0f};
+
+        const FocPiDqOut_t pi_out = FOC_Pi_StepDQ(&pi_d, &pi_q, ref, zero, 50e-6f, v_mod_max);
+        ASSERT_TRUE(pi_out.valid);
+        ASSERT_TRUE(pi_out.saturated);
+        ASSERT_FLOAT_NEAR(hypotf(pi_out.v_eff.d, pi_out.v_eff.q), v_mod_max, 1e-4f);
+
+        const FocAlphaBeta_t v_ab = FOC_InvPark(pi_out.v_eff, FOC_SinCos(theta));
+        const FocDuty_t duty = FOC_Svpwm(v_ab, vbus);
+
+        ASSERT_TRUE((duty.du >= 0.10f - 1e-4f) && (duty.du <= 0.90f + 1e-4f));
+        ASSERT_TRUE((duty.dv >= 0.10f - 1e-4f) && (duty.dv <= 0.90f + 1e-4f));
+        ASSERT_TRUE((duty.dw >= 0.10f - 1e-4f) && (duty.dw <= 0.90f + 1e-4f));
+
+        if (duty.du < min_duty) { min_duty = duty.du; }
+        if (duty.du > max_duty) { max_duty = duty.du; }
+
+        /* 线电压还原校验：va - vb = 1.5 * v_alpha - (sqrt(3)/2) * v_beta */
+        const float v_uv_expected = 1.5f * v_ab.alpha - TEST_SQRT3_DIV2 * v_ab.beta;
+        const float v_uv_actual = (duty.du - duty.dv) * vbus;
+        ASSERT_FLOAT_NEAR(v_uv_actual, v_uv_expected, 1e-3f);
+    }
+
+    ASSERT_FLOAT_NEAR(min_duty, 0.10f, 1e-3f);
+    ASSERT_FLOAT_NEAR(max_duty, 0.90f, 1e-3f);
+}
+
 static void dump_svpwm_csv(const char *path)
 {
     FILE *fp = fopen(path, "w");
@@ -347,6 +655,11 @@ int main(int argc, char **argv)
     RUN_TEST(test_openloop_angle_wrap_and_reverse);
     RUN_TEST(test_openloop_voltage_clamp_and_zero_vq);
     RUN_TEST(test_openloop_invalid_inputs);
+    RUN_TEST(test_pi_linear_integral_and_axis_independence);
+    RUN_TEST(test_pi_voltage_circle_scaling_and_huge_vector);
+    RUN_TEST(test_pi_anti_windup_freeze_and_unwind);
+    RUN_TEST(test_pi_invalid_inputs_preserve_state);
+    RUN_TEST(test_svpwm_max_voltage_and_pi_chain);
 
     if ((argc >= 2) && (g_test_failed == 0))
     {

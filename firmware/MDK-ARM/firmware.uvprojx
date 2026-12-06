@@ -1557,6 +1557,11 @@
               <FileType>1</FileType>
               <FilePath>..\foc\foc_svpwm.c</FilePath>
             </File>
+            <File>
+              <FileName>foc_pi.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\foc\foc_pi.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
