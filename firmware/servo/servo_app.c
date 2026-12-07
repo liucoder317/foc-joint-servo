@@ -6,6 +6,7 @@
 #include "servo_fault.h"
 #include "servo_openloop.h"
 #include "servo_scope.h"
+#include "foc_pi.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -21,6 +22,12 @@ static uint32_t s_tick_led = 0U;
 static uint32_t s_tick_1ms = 0U;
 static uint32_t s_last_adc_irq_cnt = 0U;
 static uint8_t s_adc_stall_cnt = 0U;
+
+static FocPi_t s_pi_d;                  /* d 轴电流环 PI（内部含 d 轴积分存钱罐 s_pi_d.integral） */
+static FocPi_t s_pi_q;                  /* q 轴电流环 PI（内部含 q 轴积分存钱罐 s_pi_q.integral） */
+static uint8_t s_prev_drive_mode;       /* 上一拍的驱动模式，用于检测模式切换 */
+static volatile bool s_step_active;     /* 阶跃状态：true 表示正在倒计时等待第 32 帧打阶跃 */
+static volatile uint32_t s_step_frames; /* 阶跃状态：已录前导稳态帧计数（到 32 帧触发阶跃） */
 
 static void sync_fault_telemetry(void)
 {
@@ -73,6 +80,16 @@ static void clear_voltage_cmds(void)
     g_servo.vf_vq_cmd = 0.0f;
     g_servo.static_vd_cmd = 0.0f;
     Servo_OpenLoop_SetTarget(&s_openloop, 0.0f, g_servo.vf_omega_cmd);
+    FOC_Pi_Reset(&s_pi_d); /* 清 d 轴积分（s_pi_d.integral = 0） */
+    FOC_Pi_Reset(&s_pi_q); /* 清 q 轴积分（s_pi_q.integral = 0） */
+    g_servo.id_ref_cmd = 0.0f;
+    g_servo.iq_ref_cmd = 0.0f;
+    g_servo.vd_req = 0.0f;
+    g_servo.vd_eff = 0.0f;
+    g_servo.pi_sat = 0U;
+    g_servo.step_trigger_cmd = 0U; /* 清阶跃触发命令 */
+    s_step_active = false;         /* 清阶跃状态：停止倒计时 */
+    s_step_frames = 0U;            /* 清阶跃状态：前导帧计数归零 */
 }
 
 static bool precheck_adc_and_vbus(void)
@@ -240,6 +257,24 @@ void Servo_App_Init(void)
     g_servo.adc_pair_miss_cnt = 0U;
     g_servo.timing_max_us = 0.0f;
 
+    g_servo.curr_kp_cmd = BOARD_CURR_KP_DEFAULT;
+    g_servo.curr_ki_cmd = BOARD_CURR_KI_DEFAULT;
+    g_servo.curr_v_debug_max = BOARD_CURR_V_DEBUG_DEFAULT_V;
+    g_servo.id_ref_cmd = 0.0f;
+    g_servo.iq_ref_cmd = 0.0f;
+    g_servo.step_id_target = 0.0f;
+    g_servo.step_trigger_cmd = 0U;
+    g_servo.id_meas = 0.0f;
+    g_servo.iq_meas = 0.0f;
+    g_servo.vd_req = 0.0f;
+    g_servo.vd_eff = 0.0f;
+    g_servo.pi_sat = 0U;
+    FOC_Pi_Init(&s_pi_d, g_servo.curr_kp_cmd, g_servo.curr_ki_cmd);
+    FOC_Pi_Init(&s_pi_q, g_servo.curr_kp_cmd, g_servo.curr_ki_cmd);
+    s_prev_drive_mode = (uint8_t)SERVO_MODE_VF;
+    s_step_active = false;
+    s_step_frames = 0U;
+
     s_calib_done = false;
     s_vbus_inited = false;
     s_adc_stall_cnt = 0U;
@@ -361,6 +396,11 @@ void Servo_App_OnAdcIrq(void)
     g_servo.i_abc[1] = i_now[1];
     g_servo.i_abc[2] = i_now[2];
 
+    /* 每拍持续更新静止系测量值（theta_e = 0），确保 IDLE/FAULT 下录波帧仍反映最新电流 */
+    FocAlphaBeta_t i_ab_now = FOC_Clarke(i_now[0], i_now[1]);
+    g_servo.id_meas = i_ab_now.alpha;
+    g_servo.iq_meas = i_ab_now.beta;
+
     if (s_calib_done)
     {
         Servo_Fault_CheckSwOcp(i_now);
@@ -368,20 +408,124 @@ void Servo_App_OnAdcIrq(void)
 
     uint32_t timing_ticks = 0U;
     bool timing_valid = false;
+    float id_ref_used = 0.0f;
 
     if (Servo_Fault_HasAny())
     {
+        clear_voltage_cmds();
         sync_fault_telemetry();
     }
     else if (s_calib_done && (g_servo.state == SERVO_STATE_RUNNING))
     {
         FocDuty_t d;
+        if (g_servo.drive_mode != s_prev_drive_mode)
+        {
+            FOC_Pi_Reset(&s_pi_d);
+            FOC_Pi_Reset(&s_pi_q);
+            g_servo.id_ref_cmd = 0.0f;
+            g_servo.iq_ref_cmd = 0.0f;
+            s_step_active = false;
+            s_step_frames = 0U;
+            g_servo.vd_req = 0.0f;
+            g_servo.vd_eff = 0.0f;
+            g_servo.pi_sat = 0U;
+            s_prev_drive_mode = g_servo.drive_mode;
+        }
+
         if (g_servo.drive_mode == (uint8_t)SERVO_MODE_STATIC_VEC)
         {
             float theta_cmd = isfinite(g_servo.static_theta_cmd) ? g_servo.static_theta_cmd : 0.0f;
             d = compute_static_vector_duty(g_servo.static_vd_cmd, theta_cmd, g_servo.vbus_v);
             g_servo.vf_theta_e = theta_cmd;
+            g_servo.vd_req = 0.0f;
+            g_servo.vd_eff = 0.0f;
+            g_servo.pi_sat = 0U;
         }
+        else if (g_servo.drive_mode == (uint8_t)SERVO_MODE_CURR_LOCK)
+        {
+            /* 1. 确定性阶跃触发：先完整录满 32 帧稳态（索引 0..31），索引 32 精准打阶跃 */
+            if (s_step_active)
+            {
+                if (s_step_frames >= BOARD_STEP_PRE_FRAMES)
+                {
+                    g_servo.id_ref_cmd = g_servo.step_id_target;
+                    g_servo.iq_ref_cmd = 0.0f;
+                    s_step_active = false;
+                }
+                else
+                {
+                    s_step_frames++;
+                }
+            }
+
+            /* 2. 三相电流 -> 静止系实测电流（measured，锁轴 theta_e = 0） */
+            FocDQ_t i_measured = {i_ab_now.alpha, i_ab_now.beta};
+
+            /* 3. 电流指令矢量限幅 <= BOARD_I_CMD_MAX_A (2.2 A) */
+            float id_ref = isfinite(g_servo.id_ref_cmd) ? g_servo.id_ref_cmd : 0.0f;
+            float iq_ref = isfinite(g_servo.iq_ref_cmd) ? g_servo.iq_ref_cmd : 0.0f;
+            float i_mag = hypotf(id_ref, iq_ref);
+            if (!isfinite(i_mag))
+            {
+                id_ref = 0.0f;
+                iq_ref = 0.0f;
+            }
+            else if (i_mag > BOARD_I_CMD_MAX_A)
+            {
+                float scale = BOARD_I_CMD_MAX_A / i_mag;
+                id_ref *= scale;
+                iq_ref *= scale;
+            }
+            FocDQ_t i_reference = {id_ref, iq_ref};
+            id_ref_used = id_ref;
+
+            /* 4. 同步合法增益，并用同拍瞬时 vbus_now 计算单一电压圆上限 */
+            if (isfinite(g_servo.curr_kp_cmd) && (g_servo.curr_kp_cmd >= 0.0f))
+            {
+                s_pi_d.kp = g_servo.curr_kp_cmd;
+                s_pi_q.kp = g_servo.curr_kp_cmd;
+            }
+            if (isfinite(g_servo.curr_ki_cmd) && (g_servo.curr_ki_cmd >= 0.0f))
+            {
+                s_pi_d.ki = g_servo.curr_ki_cmd;
+                s_pi_q.ki = g_servo.curr_ki_cmd;
+            }
+
+            float v_mod_max = FOC_Svpwm_MaxVoltage(vbus_now, BOARD_PWM_D_MAX);
+            float v_dbg = g_servo.curr_v_debug_max;
+            if (!isfinite(v_dbg) || (v_dbg < 0.0f))
+            {
+                v_dbg = 0.0f;
+            }
+            else if (v_dbg > BOARD_CURR_V_DEBUG_MAX_V)
+            {
+                v_dbg = BOARD_CURR_V_DEBUG_MAX_V;
+            }
+
+            float v_limit = (v_dbg < v_mod_max) ? v_dbg : v_mod_max;
+
+            /* 5. 双轴 PI + 同拍 SVPWM 调制 */
+            FocPiDqOut_t pi_out = FOC_Pi_StepDQ(&s_pi_d, &s_pi_q, i_reference, i_measured, BOARD_PWM_TS_S, v_limit);
+            if (pi_out.valid)
+            {
+                FocAlphaBeta_t v_ab = {pi_out.v_effective.d, pi_out.v_effective.q};
+                d = FOC_Svpwm(v_ab, vbus_now);
+                g_servo.vd_req = pi_out.v_requested.d;
+                g_servo.vd_eff = pi_out.v_effective.d;
+                g_servo.pi_sat = pi_out.saturated ? 1U : 0U;
+            }
+            else
+            {
+                d.du = 0.5f;
+                d.dv = 0.5f;
+                d.dw = 0.5f;
+                g_servo.vd_req = 0.0f;
+                g_servo.vd_eff = 0.0f;
+                g_servo.pi_sat = 0U;
+            }
+            g_servo.vf_theta_e = 0.0f;
+        }
+
         else
         {
             Servo_OpenLoop_SetTarget(&s_openloop, g_servo.vf_vq_cmd, g_servo.vf_omega_cmd);
@@ -432,14 +576,19 @@ void Servo_App_OnAdcIrq(void)
             flags |= SERVO_SCOPE_FLAG_FAULT_ANY;
         }
 
+        if (g_servo.pi_sat != 0U)
+        {
+            flags |= SERVO_SCOPE_FLAG_PI_SAT;
+        }
+
         ServoScopeFrame_t frame;
         frame.seq = g_servo.adc_irq_cnt;
-        frame.ia = i_now[0];
-        frame.ib = i_now[1];
-        frame.ic = i_now[2];
+        frame.id_ref = id_ref_used;
+        frame.id_meas = g_servo.id_meas;
+        frame.iq_meas = g_servo.iq_meas;
+        frame.vd_req = g_servo.vd_req;
+        frame.vd_eff = g_servo.vd_eff;
         frame.vbus = vbus_now;
-        frame.theta_e = g_servo.vf_theta_e;
-        frame.du = g_servo.duty[0];
         frame.timing_ticks = (timing_valid && (timing_ticks <= 65535U)) ? (uint16_t)timing_ticks : 0U;
         frame.flags = flags;
         Servo_Scope_CaptureFromIsr(&frame);
@@ -454,6 +603,7 @@ void Servo_App_OnBreakIrq(void)
     BSP_Power_DisableBreakIT();
     g_servo.brk_irq_cnt++;
     Servo_Fault_Latch(SERVO_FAULT_OCP_HW);
+    clear_voltage_cmds();
     sync_fault_telemetry();
 }
 
@@ -501,7 +651,10 @@ static void servo_step_1ms(void)
     g_servo.timing_max_us = ((float)g_servo.timing_ticks_max * 1000000.0f) / BOARD_TIM1_CLK_HZ;
     if (Servo_Fault_HasAny())
     {
+        uint32_t primask = BSP_Power_EnterCritical();
         g_servo.pwm_enable_cmd = 0U;
+        clear_voltage_cmds();
+        BSP_Power_ExitCritical(primask);
     }
 }
 
@@ -533,6 +686,23 @@ void Servo_App_Poll(void)
         {
             (void)try_enable_pwm_stage();
         }
+    }
+
+    /* 响应 Live Watch 确定性阶跃命令：在同一临界区内原子发布录波 Arm 与阶跃倒计时 */
+    uint8_t step_cmd = g_servo.step_trigger_cmd;
+    if (step_cmd != 0U)
+    {
+        g_servo.step_trigger_cmd = 0U;
+        uint32_t primask = BSP_Power_EnterCritical();
+        if (!Servo_Fault_HasAny() &&
+            (g_servo.state == SERVO_STATE_RUNNING) &&
+            (g_servo.drive_mode == (uint8_t)SERVO_MODE_CURR_LOCK) &&
+            Servo_Scope_Arm())
+        {
+            s_step_frames = 0U;
+            s_step_active = true;
+        }
+        BSP_Power_ExitCritical(primask);
     }
 
     /* 响应 Live Watch 录波命令：1=Arm，2=安全态启动分片 CSV 导出（MOE=1 时自动被底层拒绝） */

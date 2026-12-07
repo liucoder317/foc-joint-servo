@@ -15,8 +15,9 @@ typedef enum
 
 typedef enum
 {
-    SERVO_MODE_VF = 0,    /* VF 开环旋转矢量 */
-    SERVO_MODE_STATIC_VEC /* 门禁 1：静态固定矢量（Vd @ static_theta） */
+    SERVO_MODE_VF = 0,     /* VF 开环旋转矢量 */
+    SERVO_MODE_STATIC_VEC, /* 门禁 1：静态固定矢量（Vd @ static_theta） */
+    SERVO_MODE_CURR_LOCK   /* M3.1-B：锁轴固定电角度（theta_e=0）电流闭环 */
 } ServoDriveMode_t;
 
 typedef struct
@@ -40,9 +41,23 @@ typedef struct
     /* M3.0 控制、时序基线与录波遥测 */
     volatile uint8_t pwm_enable_cmd;        /* Live Watch：默认 0（安全封波 IDLE）；置 1 执行预检并安全开波 */
     volatile uint8_t scope_cmd;             /* Live Watch：1=Arm 录波，2=安全态导出 CSV（执行后清 0） */
-    volatile uint8_t drive_mode;            /* 0=SERVO_MODE_VF，1=SERVO_MODE_STATIC_VEC */
+    volatile uint8_t drive_mode;            /* 0=VF，1=STATIC_VEC，2=CURR_LOCK */
     volatile float static_vd_cmd;           /* 静态固定矢量 Vd (V)，硬限幅 [0, BOARD_STATIC_MAX_V] */
     volatile float static_theta_cmd;        /* 静态固定矢量电角度 (rad)，如 0 / 2.094 / 4.189 */
+
+    /* M3.1-B 锁轴电流环调试指令与遥测（theta_e = 0 静止坐标系） */
+    volatile float curr_kp_cmd;             /* 电流环比例增益 (V/A)，默认 BOARD_CURR_KP_DEFAULT */
+    volatile float curr_ki_cmd;             /* 电流环积分增益 (V/(A*s))，默认 BOARD_CURR_KI_DEFAULT */
+    volatile float curr_v_debug_max;        /* 独立软件调试电压上限 (V)，默认 2.0 V，测抗饱和可调低 */
+    volatile float id_ref_cmd;              /* d 轴目标电流 (reference, A)，矢量限幅 <= BOARD_I_CMD_MAX_A */
+    volatile float iq_ref_cmd;              /* q 轴目标电流 (reference, A)，矢量限幅 <= BOARD_I_CMD_MAX_A */
+    volatile float step_id_target;          /* 阶跃测试目标 Id (A)，如 +1.0 / -1.0 */
+    volatile uint8_t step_trigger_cmd;      /* Live Watch 置 1：Arm 录波并在第 32 帧精准打阶跃 */
+    volatile float id_meas;                 /* 实测 d 轴电流 (measured, A) */
+    volatile float iq_meas;                 /* 实测 q 轴电流 (measured, A) */
+    volatile float vd_req;                  /* PI 限幅前 d 轴期望电压 (requested, V) */
+    volatile float vd_eff;                  /* PI 限幅后 d 轴实际生效电压 (effective, V) */
+    volatile uint8_t pi_sat;                /* 最近一拍电流环是否触发电压圆饱和 (saturated, 1/0) */
     volatile ServoScopeState_t scope_state; /* 录波状态镜像 */
     volatile uint32_t scope_count;          /* 已录帧数镜像 */
     volatile uint8_t scope_export_ok;       /* 最近一次导出结果（1=成功，0=失败/未导出） */

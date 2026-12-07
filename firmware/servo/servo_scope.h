@@ -8,6 +8,7 @@
 #define SERVO_SCOPE_FLAG_TIMING_VALID (1U << 0) // 触发-> 写CCR耗时测量有效
 #define SERVO_SCOPE_FLAG_MOE_ENABLED (1U << 1)  // 当前帧处于 MOE = 1 开波态
 #define SERVO_SCOPE_FLAG_FAULT_ANY (1U << 2)    // 当前存在任意故障锁存
+#define SERVO_SCOPE_FLAG_PI_SAT (1U << 3)       // 本拍电流环触发电压圆限幅（抗饱和激活）
 
 typedef enum
 {
@@ -18,16 +19,16 @@ typedef enum
     SCOPE_EXPORTING
 } ServoScopeState_t;
 
-// 单帧固定32字节（256 帧 = 8 kb SRAM），4字节自然对齐无填充洞
+// 单帧固定 32 字节（256 帧 = 8 KB SRAM），4 字节自然对齐无填充洞
 typedef struct
 {
-    uint32_t seq;          // 20khz ISR 帧序号（adc_iaq_cnt）
-    float ia;              // U 相电流（A）
-    float ib;              // V 相电流（A）
-    float ic;              // W 相电流（A）
+    uint32_t seq;          // 20 kHz ISR 帧序号（adc_irq_cnt）
+    float id_ref;          // d 轴目标电流（A）；非电流环模式下写 0
+    float id_meas;         // d 轴实测电流（A，theta_e=0 时即 ia）
+    float iq_meas;         // q 轴实测电流（A，theta_e=0 时即 ibeta）
+    float vd_req;          // 限幅前 d 轴期望电压（V）
+    float vd_eff;          // 限幅后 d 轴实际生效电压（V）
     float vbus;            // 本帧瞬时母线电压（V）
-    float theta_e;         // 电角度（rad）
-    float du;              // U 相占空比（0.0f ~ 1.0f）
     uint16_t timing_ticks; // TRGO2 -> 写CCR耗时（TIM1 170 MHz 拍数）
     uint16_t flags;        // SERVO_SCOPE_FLAG_* 状态位
 

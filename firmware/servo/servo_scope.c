@@ -90,7 +90,7 @@ bool Servo_Scope_StartExport(void)
     s_export_idx = 0U;
     s_state = SCOPE_EXPORTING;
 
-    static const char header[] = "seq,ia,ib,ic,vbus,theta_e,du,timing_ticks,flags\r\n";
+    static const char header[] = "seq,id_ref,id_meas,iq_meas,vd_req,vd_eff,vbus,timing_ticks,flags\r\n";
     if (!BSP_Uart_WriteBlocking((const uint8_t *)header,
                                 (uint32_t)(sizeof(header) - 1U),
                                 SERVO_SCOPE_UART_TIMEOUT_MS))
@@ -128,14 +128,14 @@ bool Servo_Scope_PollExport(bool *out_finished)
         const ServoScopeFrame_t *f = &s_frames[s_export_idx];
         int n = snprintf(s_line_buf,
                          sizeof(s_line_buf),
-                         "%lu,%.4f,%.4f,%.4f,%.2f,%.4f,%.4f,%u,%u\r\n",
+                         "%lu,%.4f,%.4f,%.4f,%.4f,%.4f,%.2f,%u,%u\r\n",
                          (unsigned long)f->seq,
-                         (double)f->ia,
-                         (double)f->ib,
-                         (double)f->ic,
+                         (double)f->id_ref,
+                         (double)f->id_meas,
+                         (double)f->iq_meas,
+                         (double)f->vd_req,
+                         (double)f->vd_eff,
                          (double)f->vbus,
-                         (double)f->theta_e,
-                         (double)f->du,
                          (unsigned int)f->timing_ticks,
                          (unsigned int)f->flags);
         if ((n <= 0) || ((size_t)n >= sizeof(s_line_buf)) ||

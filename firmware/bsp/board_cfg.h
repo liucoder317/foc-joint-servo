@@ -46,4 +46,11 @@
 #define BOARD_STATIC_MAX_V (0.6f)        /* 门禁1 静态固定矢量测试电压硬上限(V) */
 #define BOARD_SCOPE_FRAMES (256U)        /* 256 帧 @20 khz = 12.8ms*/
 
+/* M3.1-B 锁轴电流环起步参数（500 Hz 带宽：L=80 uH, R=0.23 Ohm）与调试安全限幅 */
+#define BOARD_CURR_KP_DEFAULT (0.251f)        /* Kp = L * 2*pi*500 ≈ 0.251 V/A */
+#define BOARD_CURR_KI_DEFAULT (723.0f)        /* Ki = R * 2*pi*500 ≈ 723 V/(A*s) */
+#define BOARD_CURR_V_DEBUG_DEFAULT_V (2.0f)   /* 独立低电压调试上限默认 2.0 V（远低于 11.09 V） */
+#define BOARD_CURR_V_DEBUG_MAX_V (11.1f)      /* 调试上限硬封顶，再与本拍 SVPWM 调制圆取小 */
+#define BOARD_STEP_PRE_FRAMES (32U)           /* 阶跃前导稳态帧数（32 帧 = 1.6 ms，后 224 帧阶跃） */
+
 #endif /* BOARD_CFG_H */

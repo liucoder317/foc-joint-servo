@@ -134,9 +134,9 @@ static void test_scope_lifecycle_and_moe_export_gate(void)
     for (uint32_t i = 0U; i < BOARD_SCOPE_FRAMES; i++)
     {
         frame.seq = i + 10U;
-        frame.ia = 0.25f;
+        frame.id_meas = 0.25f;
         frame.vbus = 24.0f;
-        frame.du = 0.5f;
+        frame.vd_eff = 0.5f;
         frame.timing_ticks = 2500U;
         frame.flags = SERVO_SCOPE_FLAG_TIMING_VALID;
         Servo_Scope_CaptureFromIsr(&frame);
@@ -180,7 +180,9 @@ static void test_scope_lifecycle_and_moe_export_gate(void)
     ASSERT_TRUE(Servo_Scope_GetState() == SCOPE_IDLE);
     /* 1 行 CSV 表头 + 256 行数据 */
     ASSERT_TRUE(g_mock_bsp.uart_lines == (BOARD_SCOPE_FRAMES + 1U));
-    ASSERT_TRUE(strncmp(g_mock_bsp.uart_buf, "seq,ia,ib,ic,vbus,theta_e,du,timing_ticks,flags\r\n", 49) == 0);
+    ASSERT_TRUE(strncmp(g_mock_bsp.uart_buf,
+                        "seq,id_ref,id_meas,iq_meas,vd_req,vd_eff,vbus,timing_ticks,flags\r\n",
+                        65) == 0);
 }
 
 static void test_app_safe_powerup_enters_idle_moe_off(void)
@@ -365,6 +367,187 @@ static void test_app_adc_stall_watchdog_5ms(void)
     ASSERT_TRUE(!g_mock_bsp.moe_enabled);
 }
 
+static void test_app_curr_lock_debug_vlim_and_sat(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_LOCK;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+
+    /* 第一拍先完成模式切换同步，再刻意压低独立调试电压上限至 0.35 V 测试饱和 */
+    Servo_App_OnAdcIrq();
+    g_servo.curr_v_debug_max = 0.35f;
+    g_servo.id_ref_cmd = 2.0f;
+    g_servo.iq_ref_cmd = 0.0f;
+    Servo_App_OnAdcIrq();
+
+    /* kp=0.251 * 2.0 + ki=723 * 2.0 * 50us ≈ 0.574 V > 0.35 V，必须被压到 0.35 V 并置位 pi_sat */
+    ASSERT_TRUE(g_servo.pi_sat == 1U);
+    ASSERT_TRUE(g_servo.vd_req > 0.50f);
+    ASSERT_FLOAT_NEAR(g_servo.vd_eff, 0.35f, 1e-4f);
+    ASSERT_TRUE(g_servo.duty[0] <= (BOARD_PWM_D_MAX + 1e-6f));
+
+    /* 非零正电流反馈、零参考 -> 控制器必须输出负电压（防反馈极性反转回归） */
+    g_servo.curr_v_debug_max = 2.0f;
+    g_servo.id_ref_cmd = 0.0f;
+    g_servo.iq_ref_cmd = 0.0f;
+    /* BOARD_I_SIGN = -1.0f，所以 raw < 2048 对应正电流（2048 - 46 ≈ +1.01 A） */
+    MockBsp_SetPhaseCurrentRaw(2002U, 2071U, 2071U);
+    Servo_App_OnAdcIrq();
+    ASSERT_TRUE(g_servo.id_meas > 0.8f);
+    ASSERT_TRUE(g_servo.vd_eff < -0.1f);
+
+    /* 同拍瞬时母线跌压（仅改 vbus_raw 不跑 1 ms 滤波）：v_lim 必须受瞬时 vbus_now 约束 */
+    MockBsp_SetPhaseCurrentRaw(2048U, 2048U, 2048U);
+    g_servo.curr_v_debug_max = 11.0f;
+    g_servo.id_ref_cmd = 3.0f; /* 超 2.2 A，应被限幅到 2.2 A */
+    g_servo.curr_kp_cmd = 5.0f;
+    MockBsp_SetVbusVolts(10.0f); /* 10 / sqrt(3) * 0.8 ≈ 4.619 V，远低于滤波后的 24 V */
+    Servo_App_OnAdcIrq();
+    ASSERT_TRUE(g_servo.pi_sat == 1U);
+    ASSERT_FLOAT_NEAR(g_servo.vd_eff, 10.0f * 0.577350269f * 0.8f, 0.05f);
+}
+
+static void test_app_curr_lock_step_trigger_and_reset_on_stop(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_LOCK;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+
+    /* 先运行一拍同步模式并给非零 q 轴电流积累 q 轴积分，再触发确定性阶跃（目标 +1.0 A） */
+    Servo_App_OnAdcIrq();
+    g_servo.iq_ref_cmd = 0.5f;
+    Servo_App_OnAdcIrq();
+    g_servo.iq_ref_cmd = 0.0f;
+
+    g_servo.step_id_target = 1.0f;
+    g_servo.step_trigger_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.step_trigger_cmd == 0U);
+    ASSERT_TRUE(Servo_Scope_GetState() == SCOPE_ARMED);
+
+    /* 严格验证完整 32 帧前导（索引 0..31）期间 id_ref_cmd 均保持 0.0 A */
+    for (uint32_t i = 0U; i < BOARD_STEP_PRE_FRAMES; i++)
+    {
+        Servo_App_OnAdcIrq();
+        ASSERT_FLOAT_NEAR(g_servo.id_ref_cmd, 0.0f, 1e-6f);
+    }
+
+    /* 第 33 拍（索引 32）精准打阶跃至 +1.0 A */
+    Servo_App_OnAdcIrq();
+    ASSERT_FLOAT_NEAR(g_servo.id_ref_cmd, 1.0f, 1e-6f);
+    ASSERT_TRUE(g_servo.vd_eff > 0.20f);
+
+    /* 补齐剩余帧录满 256 帧（32 前导 + 224 阶跃） */
+    for (uint32_t i = BOARD_STEP_PRE_FRAMES + 1U; i < BOARD_SCOPE_FRAMES; i++)
+    {
+        Servo_App_OnAdcIrq();
+    }
+    ASSERT_TRUE(Servo_Scope_GetState() == SCOPE_FULL);
+
+    /* 停机回 IDLE 必须清零电流指令、电压遥测和 d/q 两轴积分 */
+    g_servo.pwm_enable_cmd = 0U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE);
+    ASSERT_FLOAT_NEAR(g_servo.id_ref_cmd, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(g_servo.iq_ref_cmd, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(g_servo.vd_eff, 0.0f, 0.0f);
+    ASSERT_TRUE(g_servo.pi_sat == 0U);
+
+    /* 重新开波后第一拍给 0 A 指令，若 d/q 两轴旧积分均已清空则三相占空比必须严格为 0.5 */
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+    Servo_App_OnAdcIrq();
+    ASSERT_FLOAT_NEAR(g_servo.vd_eff, 0.0f, 1e-6f);
+    ASSERT_FLOAT_NEAR(g_servo.duty[0], 0.5f, 1e-5f);
+    ASSERT_FLOAT_NEAR(g_servo.duty[1], 0.5f, 1e-5f);
+    ASSERT_FLOAT_NEAR(g_servo.duty[2], 0.5f, 1e-5f);
+}
+
+static void test_app_curr_lock_fault_clears_state_and_scope_tracks_fresh_current(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_LOCK;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    Servo_App_OnAdcIrq();
+
+    /* 积累两轴积分并启动阶跃倒计时，随后注入 Break 故障 */
+    g_servo.id_ref_cmd = 1.0f;
+    g_servo.iq_ref_cmd = 0.5f;
+    Servo_App_OnAdcIrq();
+    g_servo.step_id_target = 1.0f;
+    g_servo.step_trigger_cmd = 1U;
+    Servo_App_Poll();
+
+    g_mock_bsp.moe_enabled = false;
+    Servo_App_OnBreakIrq();
+
+    /* 故障瞬间必须立刻清零电流指令、电压遥测和阶跃状态 */
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_FLOAT_NEAR(g_servo.id_ref_cmd, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(g_servo.iq_ref_cmd, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(g_servo.vd_req, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(g_servo.vd_eff, 0.0f, 0.0f);
+    ASSERT_TRUE(g_servo.pi_sat == 0U);
+
+    /* 故障后录波采样仍应持续更新新鲜电流（不卡在故障前旧值） */
+    MockBsp_SetPhaseCurrentRaw(2020U, 2062U, 2062U); /* +0.615 A 左右 */
+    Servo_App_OnAdcIrq();
+    ASSERT_TRUE(g_servo.id_meas > 0.5f);
+    ASSERT_FLOAT_NEAR(g_servo.vd_eff, 0.0f, 0.0f);
+
+    /* 场景 2：ADC 停摆故障（纯慢环 1ms Poll 触发，不再有后续 ADC ISR）同样必须完整清零闭环状态 */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_LOCK;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    Servo_App_OnAdcIrq();
+
+    g_servo.id_ref_cmd = 1.0f;
+    g_servo.iq_ref_cmd = 0.5f;
+    Servo_App_OnAdcIrq();
+    g_servo.step_id_target = 1.0f;
+    g_servo.step_trigger_cmd = 1U;
+    Servo_App_Poll();
+    Servo_App_OnAdcIrq();
+    ASSERT_TRUE(g_servo.vd_eff > 0.1f);
+
+    /* 停止 ADC 中断，仅推进 1 ms Poll 直至 5 ms ADC_ERR 看门狗触发 */
+    g_mock_bsp.auto_adc_on_tick = false;
+    MockBsp_AdvanceMs(1U);
+    Servo_App_Poll();
+    for (uint32_t ms = 0U; ms < BOARD_VBUS_FAULT_CNT; ++ms)
+    {
+        MockBsp_AdvanceMs(1U);
+        Servo_App_Poll();
+    }
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_ADC_ERR);
+    ASSERT_TRUE(!g_mock_bsp.moe_enabled);
+    ASSERT_TRUE(g_servo.pwm_enable_cmd == 0U);
+    ASSERT_FLOAT_NEAR(g_servo.id_ref_cmd, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(g_servo.iq_ref_cmd, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(g_servo.vd_req, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(g_servo.vd_eff, 0.0f, 0.0f);
+    ASSERT_TRUE(g_servo.pi_sat == 0U);
+}
+
 int main(void)
 {
     RUN_TEST(test_board_cfg_static_invariants);
@@ -379,6 +562,9 @@ int main(void)
     RUN_TEST(test_app_refuses_enable_during_scope_export);
     RUN_TEST(test_app_break_irq_latches_ocp_hw_and_keeps_sampling);
     RUN_TEST(test_app_adc_stall_watchdog_5ms);
+    RUN_TEST(test_app_curr_lock_debug_vlim_and_sat);
+    RUN_TEST(test_app_curr_lock_step_trigger_and_reset_on_stop);
+    RUN_TEST(test_app_curr_lock_fault_clears_state_and_scope_tracks_fresh_current);
 
     TEST_SUMMARY();
 }
