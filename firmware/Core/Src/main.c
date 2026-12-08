@@ -88,7 +88,8 @@ int main(void)
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
-
+  /* 170 MHz FLASH_LATENCY_4 下显式开启指令预取，降低快环顺序取指等待 */
+  __HAL_FLASH_PREFETCH_BUFFER_ENABLE();
   /* USER CODE END SysInit */
 
   /* Initialize all configured peripherals */

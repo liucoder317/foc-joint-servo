@@ -127,12 +127,12 @@ static uint32_t duty_to_ccr(float duty)
     return (uint32_t)(duty * (float)BOARD_PWM_ARR + 0.5f);
 }
 
-/* 功率级 PWM 控制（SetDuty 接收 0.0f~1.0f，已为 M2 SVPWM 预留接口） */
+/* 功率级 PWM 控制（直接写 TIM1->CCR1..3 寄存器，避免快环 HAL 宏/函数开销） */
 void BSP_Power_SetDuty(float du, float dv, float dw)
 {
-    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, duty_to_ccr(du));
-    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, duty_to_ccr(dv));
-    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_3, duty_to_ccr(dw));
+    TIM1->CCR1 = duty_to_ccr(du);
+    TIM1->CCR2 = duty_to_ccr(dv);
+    TIM1->CCR3 = duty_to_ccr(dw);
 }
 
 void BSP_Power_PreparePwm(void)
@@ -193,21 +193,21 @@ void BSP_Power_EmergencyDisablePwm(void)
     }
 }
 
-/* 一次读出 4 路注入采样（先核验并清除 ADC1 JEOS）：i_raw[0..2]=U/V/W，vbus_raw=母线 */
+/* 一次读出 4 路注入采样（直接寄存器操作清 ADC1 JEOS 并读 JDR1/JDR2）：i_raw[0..2]=U/V/W，vbus_raw=母线 */
 bool BSP_Power_ReadInjectedRaw(uint16_t i_raw[3], uint16_t *vbus_raw)
 {
-    if (__HAL_ADC_GET_FLAG(&hadc1, ADC_FLAG_JEOS) == RESET)
+    if ((ADC1->ISR & ADC_ISR_JEOS) == 0U)
     {
         return false;
     }
-    __HAL_ADC_CLEAR_FLAG(&hadc1, ADC_FLAG_JEOS);
+    ADC1->ISR = ADC_ISR_JEOS;
 
-    i_raw[0] = (uint16_t)HAL_ADCEx_InjectedGetValue(&hadc1, ADC_INJECTED_RANK_1);
-    i_raw[1] = (uint16_t)HAL_ADCEx_InjectedGetValue(&hadc2, ADC_INJECTED_RANK_1);
-    i_raw[2] = (uint16_t)HAL_ADCEx_InjectedGetValue(&hadc1, ADC_INJECTED_RANK_2);
+    i_raw[0] = (uint16_t)ADC1->JDR1;
+    i_raw[1] = (uint16_t)ADC2->JDR1;
+    i_raw[2] = (uint16_t)ADC1->JDR2;
     if (vbus_raw != 0)
     {
-        *vbus_raw = (uint16_t)HAL_ADCEx_InjectedGetValue(&hadc2, ADC_INJECTED_RANK_2);
+        *vbus_raw = (uint16_t)ADC2->JDR2;
     }
     return true;
 }
@@ -225,7 +225,8 @@ void BSP_Power_ToggleHeartbeatLed(void)
 
 void BSP_Power_SetDebugPin(bool high)
 {
-    HAL_GPIO_WritePin(DBG_ADC_GPIO_Port, DBG_ADC_Pin, high ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    /* 单周期 BSRR 原子置位/复位，避免快环测时脚引入 HAL_GPIO_WritePin 函数调用开销 */
+    DBG_ADC_GPIO_Port->BSRR = high ? (uint32_t)DBG_ADC_Pin : ((uint32_t)DBG_ADC_Pin << 16U);
 }
 
 uint32_t BSP_Power_GetTickMs(void)

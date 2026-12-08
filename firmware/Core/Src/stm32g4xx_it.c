@@ -23,6 +23,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "bsp_power.h"
+#include "servo_app.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -207,7 +208,13 @@ void SysTick_Handler(void)
 void ADC1_2_IRQHandler(void)
 {
   /* USER CODE BEGIN ADC1_2_IRQn 0 */
-
+  /* 快环热路径：仅 ADC2 使能 JEOS 中断，直接清 ADC2->ISR(rc_w1) 并进快环，绕开双 HAL_ADC_IRQHandler */
+  if (((ADC2->ISR & ADC_ISR_JEOS) != 0U) && ((ADC2->IER & ADC_IER_JEOSIE) != 0U))
+  {
+    ADC2->ISR = ADC_ISR_JEOS;
+    Servo_App_OnAdcIrq();
+    return;
+  }
   /* USER CODE END ADC1_2_IRQn 0 */
   HAL_ADC_IRQHandler(&hadc1);
   HAL_ADC_IRQHandler(&hadc2);

@@ -461,18 +461,19 @@ void Servo_App_OnAdcIrq(void)
             /* 2. 三相电流 -> 静止系实测电流（measured，锁轴 theta_e = 0） */
             FocDQ_t i_measured = {i_ab_now.alpha, i_ab_now.beta};
 
-            /* 3. 电流指令矢量限幅 <= BOARD_I_CMD_MAX_A (2.2 A) */
+            /* 3. 电流指令矢量限幅 <= BOARD_I_CMD_MAX_A (2.2 A)：平方比较，仅超限时调用单指令 sqrtf */
             float id_ref = isfinite(g_servo.id_ref_cmd) ? g_servo.id_ref_cmd : 0.0f;
             float iq_ref = isfinite(g_servo.iq_ref_cmd) ? g_servo.iq_ref_cmd : 0.0f;
-            float i_mag = hypotf(id_ref, iq_ref);
-            if (!isfinite(i_mag))
+            const float i_max_sq = BOARD_I_CMD_MAX_A * BOARD_I_CMD_MAX_A;
+            const float i_sq = (id_ref * id_ref) + (iq_ref * iq_ref);
+            if (!isfinite(i_sq))
             {
                 id_ref = 0.0f;
                 iq_ref = 0.0f;
             }
-            else if (i_mag > BOARD_I_CMD_MAX_A)
+            else if (i_sq > i_max_sq)
             {
-                float scale = BOARD_I_CMD_MAX_A / i_mag;
+                float scale = BOARD_I_CMD_MAX_A / sqrtf(i_sq);
                 id_ref *= scale;
                 iq_ref *= scale;
             }
@@ -533,29 +534,38 @@ void Servo_App_OnAdcIrq(void)
             g_servo.vf_theta_e = s_openloop.theta_e;
         }
 
-        d.du = clamp_duty_max(d.du);
-        d.dv = clamp_duty_max(d.dv);
-        d.dw = clamp_duty_max(d.dw);
-        BSP_Power_SetDuty(d.du, d.dv, d.dw);
-
-        /* 紧贴写完第 3 路 CCR 第一时间读取 TRGO2->写CCR 耗时拍数 */
-        timing_valid = BSP_Power_ReadTimingFromTrigger(&timing_ticks);
-        if (timing_valid)
+        /* 写 CCR 前复核一次故障标志：防止更高优先级 TIM1_BRK 中途抢占锁存后被旧占空比覆盖 */
+        if (Servo_Fault_HasAny())
         {
-            g_servo.timing_ticks_last = timing_ticks;
-            if (timing_ticks > g_servo.timing_ticks_max)
-            {
-                g_servo.timing_ticks_max = timing_ticks;
-            }
+            clear_voltage_cmds();
+            sync_fault_telemetry();
         }
         else
         {
-            g_servo.timing_overrun_cnt++;
-        }
+            d.du = clamp_duty_max(d.du);
+            d.dv = clamp_duty_max(d.dv);
+            d.dw = clamp_duty_max(d.dw);
+            BSP_Power_SetDuty(d.du, d.dv, d.dw);
 
-        g_servo.duty[0] = d.du;
-        g_servo.duty[1] = d.dv;
-        g_servo.duty[2] = d.dw;
+            /* 紧贴写完第 3 路 CCR 第一时间读取 TRGO2->写CCR 耗时拍数 */
+            timing_valid = BSP_Power_ReadTimingFromTrigger(&timing_ticks);
+            if (timing_valid)
+            {
+                g_servo.timing_ticks_last = timing_ticks;
+                if (timing_ticks > g_servo.timing_ticks_max)
+                {
+                    g_servo.timing_ticks_max = timing_ticks;
+                }
+            }
+            else
+            {
+                g_servo.timing_overrun_cnt++;
+            }
+
+            g_servo.duty[0] = d.du;
+            g_servo.duty[1] = d.dv;
+            g_servo.duty[2] = d.dw;
+        }
     }
 
     /* 仅在 ARMED/RECORDING 态组装 32 B 帧并入队，平时零额外开销 */

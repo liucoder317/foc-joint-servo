@@ -1,0 +1,26 @@
+; *************************************************************
+; STM32G431CBU6 Scatter File (Zero-Wait-State CCMSRAM Fast Loop)
+; - Flash:         0x08000000, 128 KB (0x00020000)
+; - SRAM1 + SRAM2: 0x20000000,  22 KB (0x00005800)  <-- Strictly < 0x20005800 alias
+; - CCMSRAM:       0x10000000,  10 KB (0x00002800)  <-- 20 kHz FOC & Break ISR
+; *************************************************************
+
+LR_IROM1 0x08000000 0x00020000  {    ; Load Region: 128 KB Flash
+  ER_IROM1 0x08000000 0x00020000  {  ; Default Code & RO Data in Flash
+   *.o (RESET, +First)
+   *(InRoot$$Sections)
+   .ANY (+RO)
+   .ANY (+XO)
+  }
+
+  ER_CCMRAM 0x10000000 0x00002800  { ; 10 KB Zero-Wait-State CCMSRAM
+   * (.text.TIM1_BRK_TIM15_IRQHandler)
+   * (.text.ADC1_2_IRQHandler)
+   * (.text.Servo_App_OnAdcIrq)
+   * (.text.FOC_*)
+  }
+
+  RW_IRAM1 0x20000000 0x00005800  {  ; 22 KB SRAM1(16KB) + SRAM2(6KB)
+   .ANY (+RW +ZI)
+  }
+}
