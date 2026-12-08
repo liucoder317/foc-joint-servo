@@ -147,6 +147,22 @@ def check_layer_dependencies(errors: list[str]) -> None:
                         f"[LAYER-COMM] {path.relative_to(ROOT)}:{lineno}: forbidden HAL/BSP include '{inc}'"
                     )
 
+    can_proto_dir = ROOT / "common" / "can_proto"
+    if can_proto_dir.is_dir():
+        for path in sorted(can_proto_dir.iterdir()):
+            if path.suffix not in {".c", ".h"}:
+                continue
+            for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                m = INCLUDE_RE.match(line)
+                if not m:
+                    continue
+                inc = pathlib.PurePosixPath(m.group(1).replace("\\", "/")).name
+                if inc not in ALLOWED_FOC_STD_HEADERS and not inc.startswith("motion_can_"):
+                    errors.append(
+                        f"[LAYER-CAN-PROTO] {path.relative_to(ROOT)}:{lineno}: forbidden include '{m.group(1)}' "
+                        "(common/can_proto/ must stay zero-HAL and zero-platform)"
+                    )
+
 
 def extract_c_function_body(text: str, func_name: str) -> str | None:
     pattern = re.compile(rf"\bvoid\s+{re.escape(func_name)}\s*\(\s*void\s*\)\s*\{{", re.MULTILINE)
@@ -257,8 +273,8 @@ def check_isr_and_float_discipline(errors: list[str]) -> None:
             if body and "BSP_Uart_WriteBlocking" in body:
                 errors.append(f"[ISR-SAFETY] {app_path.relative_to(ROOT)}: {isr_fn} must not call BSP_Uart_WriteBlocking")
 
-    for sub in ("foc", "servo"):
-        sub_dir = ROOT / "firmware" / sub
+    float_dirs = [ROOT / "firmware" / "foc", ROOT / "firmware" / "servo", ROOT / "common" / "can_proto"]
+    for sub_dir in float_dirs:
         if not sub_dir.is_dir():
             continue
         for path in sorted(sub_dir.glob("*.c")):
@@ -355,6 +371,9 @@ def check_cppcheck(errors: list[str]) -> None:
     comm_dir = ROOT / "firmware" / "comm"
     if comm_dir.is_dir():
         cmd.extend(["-Ifirmware/comm", "firmware/comm"])
+    can_proto_dir = ROOT / "common" / "can_proto"
+    if can_proto_dir.is_dir():
+        cmd.extend(["-Icommon/can_proto", "common/can_proto"])
 
     res = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, check=False)
     if res.returncode != 0:

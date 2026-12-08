@@ -5,9 +5,11 @@ $repoRoot = Split-Path -Parent $testsDir
 $focDir = Join-Path $repoRoot "firmware\foc"
 $servoDir = Join-Path $repoRoot "firmware\servo"
 $bspDir = Join-Path $repoRoot "firmware\bsp"
+$canProtoDir = Join-Path $repoRoot "common\can_proto"
 $buildDir = if ($env:FOC_TEST_BUILD_DIR) { $env:FOC_TEST_BUILD_DIR } else { Join-Path $testsDir "build" }
 $outFocExe = Join-Path $buildDir "test_foc.exe"
 $outServoExe = Join-Path $buildDir "test_servo.exe"
+$outCanProtoExe = Join-Path $buildDir "test_can_proto.exe"
 
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 
@@ -87,7 +89,30 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-# 3. Repository architecture, policy, and static analysis checks
+# 3. Shared Classic CAN 500 kbps protocol & simplified CiA 402 state machine unit tests
+$canProtoSources = @(
+    (Join-Path $testsDir "test_can_proto.c"),
+    (Join-Path $canProtoDir "motion_can_proto.c")
+)
+
+$canProtoArgs = $commonFlags + @(
+    "-I$testsDir",
+    "-I$canProtoDir"
+) + $canProtoSources + @("-o", $outCanProtoExe, "-lm")
+
+Write-Host "[BUILD] gcc $($canProtoArgs -join ' ')"
+& gcc @canProtoArgs
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}
+
+Write-Host "[RUN] $outCanProtoExe"
+& $outCanProtoExe
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}
+
+# 4. Repository architecture, policy, and static analysis checks
 $checkScript = Join-Path $repoRoot "tools\check_repo.py"
 if (Test-Path $checkScript) {
     Write-Host "[CHECK] python $checkScript"
