@@ -548,6 +548,53 @@ static void test_app_curr_lock_fault_clears_state_and_scope_tracks_fresh_current
     ASSERT_TRUE(g_servo.pi_sat == 0U);
 }
 
+static void test_app_break_preempts_try_enable_moe_preserves_fault(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE);
+
+    /* 模拟 BASEPRI 放行优先级 0 TIM1 Break：TryEnableMoe 返回瞬间被 Break 抢占，严禁把 FAULT 覆写回 RUNNING */
+    g_mock_bsp.inject_break_on_try_enable_moe = true;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_OCP_HW);
+    ASSERT_TRUE((g_servo.fault_mask & SERVO_FAULT_OCP_HW) != 0U);
+    ASSERT_TRUE(!g_mock_bsp.moe_enabled);
+    ASSERT_TRUE(g_mock_bsp.critical_enter_cnt == g_mock_bsp.critical_exit_cnt);
+    ASSERT_TRUE(g_mock_bsp.fault_critical_enter_cnt == g_mock_bsp.fault_critical_exit_cnt);
+}
+
+static void test_app_stack_watermark_telemetry_monotonic(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.stack_size_bytes = 2048U;
+    g_mock_bsp.stack_used_peak_bytes = 640U;
+    Servo_App_Init();
+
+    ASSERT_TRUE(g_servo.stack_size_bytes == 2048U);
+    ASSERT_TRUE(g_servo.stack_peak_bytes == 640U);
+    ASSERT_FLOAT_NEAR(g_servo.stack_peak_pct, 31.25f, 1e-3f);
+
+    /* 1 ms 慢环刷新到更高峰值 */
+    g_mock_bsp.stack_used_peak_bytes = 1024U;
+    MockBsp_AdvanceMs(1U);
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.stack_peak_bytes == 1024U);
+    ASSERT_FLOAT_NEAR(g_servo.stack_peak_pct, 50.0f, 1e-3f);
+
+    /* 若扫描返回更小值，历史峰值仍保持单调不回落 */
+    g_mock_bsp.stack_used_peak_bytes = 400U;
+    MockBsp_AdvanceMs(1U);
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.stack_peak_bytes == 1024U);
+    ASSERT_FLOAT_NEAR(g_servo.stack_peak_pct, 50.0f, 1e-3f);
+}
+
 int main(void)
 {
     RUN_TEST(test_board_cfg_static_invariants);
@@ -565,6 +612,8 @@ int main(void)
     RUN_TEST(test_app_curr_lock_debug_vlim_and_sat);
     RUN_TEST(test_app_curr_lock_step_trigger_and_reset_on_stop);
     RUN_TEST(test_app_curr_lock_fault_clears_state_and_scope_tracks_fresh_current);
+    RUN_TEST(test_app_break_preempts_try_enable_moe_preserves_fault);
+    RUN_TEST(test_app_stack_watermark_telemetry_monotonic);
 
     TEST_SUMMARY();
 }

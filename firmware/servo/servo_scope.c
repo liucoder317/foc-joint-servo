@@ -20,19 +20,19 @@ static char s_line_buf[SERVO_SCOPE_LINE_BUF_SIZE];
 
 void Servo_Scope_Init(void)
 {
-    uint32_t primask = BSP_Power_EnterCritical();
+    uint32_t basepri = BSP_Power_EnterCritical();
     s_state = SCOPE_IDLE;
     s_write_idx = 0U;
     s_export_idx = 0U;
     memset(s_frames, 0, sizeof(s_frames));
     BSP_Power_MemoryBarrier();
-    BSP_Power_ExitCritical(primask);
+    BSP_Power_ExitCritical(basepri);
 }
 
 bool Servo_Scope_Arm(void)
 {
     bool ok = false;
-    uint32_t primask = BSP_Power_EnterCritical();
+    uint32_t basepri = BSP_Power_EnterCritical();
     if (s_state == SCOPE_IDLE)
     {
         s_write_idx = 0U;
@@ -41,7 +41,7 @@ bool Servo_Scope_Arm(void)
         s_state = SCOPE_ARMED;
         ok = true;
     }
-    BSP_Power_ExitCritical(primask);
+    BSP_Power_ExitCritical(basepri);
     return ok;
 }
 
@@ -178,10 +178,10 @@ ServoScopeState_t Servo_Scope_GetState(void)
 
 void Servo_Scope_GetSnapshot(ServoScopeState_t *out_state, uint32_t *out_count)
 {
-    uint32_t primask = BSP_Power_EnterCritical();
+    uint32_t basepri = BSP_Power_EnterCritical();
     ServoScopeState_t st = s_state;
     uint32_t cnt = s_write_idx;
-    BSP_Power_ExitCritical(primask);
+    BSP_Power_ExitCritical(basepri);
 
     if (out_state != NULL)
     {

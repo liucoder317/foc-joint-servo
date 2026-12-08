@@ -35,8 +35,12 @@
 Stack_Size		EQU     0x800
 
                 AREA    STACK, NOINIT, READWRITE, ALIGN=3
+                EXPORT  g_main_stack_base
+                EXPORT  g_main_stack_top
+g_main_stack_base
 Stack_Mem       SPACE   Stack_Size
 __initial_sp
+g_main_stack_top
 
 
 ; <h> Heap Configuration
@@ -193,6 +197,16 @@ Reset_Handler    PROC
         IMPORT  SystemInit
         IMPORT  __main
 
+                 ; 启动早期将主栈 [Stack_Mem, __initial_sp) 全量涂色为 0xA5A5A5A5（零压栈）
+                 LDR     R0, =Stack_Mem
+                 LDR     R1, =__initial_sp
+                 LDR     R2, =0xA5A5A5A5
+Stack_Paint_Loop
+                 CMP     R0, R1
+                 BHS     Stack_Paint_Done
+                 STR     R2, [R0], #4
+                 B       Stack_Paint_Loop
+Stack_Paint_Done
                  LDR     R0, =SystemInit
                  BLX     R0
                  LDR     R0, =__main

@@ -15,14 +15,14 @@ static uint8_t s_uvp_cnt = 0U;
 
 void Servo_Fault_Init(void)
 {
-    uint32_t primask = BSP_Power_EnterCritical();
+    uint32_t primask = BSP_Power_EnterFaultCritical();
     s_fault_mask = SERVO_FAULT_NONE;
     s_first_fault = SERVO_FAULT_NONE;
     s_ocp_sw_cnt = 0U;
     s_ovp_cnt = 0U;
     s_uvp_cnt = 0U;
     BSP_Power_SetFaultLed(false);
-    BSP_Power_ExitCritical(primask);
+    BSP_Power_ExitFaultCritical(primask);
 }
 
 void Servo_Fault_Latch(uint32_t fault_bit)
@@ -32,7 +32,8 @@ void Servo_Fault_Latch(uint32_t fault_bit)
         return;
     }
 
-    uint32_t primask = BSP_Power_EnterCritical();
+    /* 优先级 0 的 TIM1 Break 也会调用本函数，须用极短全中断原子区防止读-改-写丢故障位 */
+    uint32_t primask = BSP_Power_EnterFaultCritical();
     BSP_Power_EmergencyDisablePwm();
     if (s_first_fault == SERVO_FAULT_NONE)
     {
@@ -40,7 +41,7 @@ void Servo_Fault_Latch(uint32_t fault_bit)
     }
     s_fault_mask |= fault_bit;
     BSP_Power_SetFaultLed(true);
-    BSP_Power_ExitCritical(primask);
+    BSP_Power_ExitFaultCritical(primask);
 }
 
 bool Servo_Fault_HasAny(void)

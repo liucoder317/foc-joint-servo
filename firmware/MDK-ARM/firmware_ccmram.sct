@@ -20,7 +20,11 @@ LR_IROM1 0x08000000 0x00020000  {    ; Load Region: 128 KB Flash
    * (.text.FOC_*)
   }
 
-  RW_IRAM1 0x20000000 0x00005800  {  ; 22 KB SRAM1(16KB) + SRAM2(6KB)
+  RW_IRAM_STACK 0x20000000 UNINIT 0x00000800  { ; 2 KB 主栈位于 SRAM1 底部 UNINIT 段（不自动清零，向下溢出即踩非法地址触发硬件 Fault 急停）
+   startup_stm32g431xx.o (STACK)
+  }
+
+  RW_IRAM1 0x20000800 0x00005000  {  ; 20 KB SRAM1+SRAM2（22 KB - 2 KB 主栈）
    .ANY (+RW +ZI)
   }
 }

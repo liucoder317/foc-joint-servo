@@ -23,6 +23,8 @@ void MockBsp_Reset(void)
     g_mock_bsp.timing_valid = true;
     g_mock_bsp.timing_ticks = 2800U;
     g_mock_bsp.uart_ok = true;
+    g_mock_bsp.stack_size_bytes = 2048U;
+    g_mock_bsp.stack_used_peak_bytes = 512U;
 
     g_mock_bsp.adc_raw[0] = 2048U;
     g_mock_bsp.adc_raw[1] = 2048U;
@@ -126,6 +128,12 @@ BspEnableMoeStatus_t BSP_Power_TryEnableMoe(void)
     {
         g_mock_bsp.moe_enabled = false;
     }
+    if (g_mock_bsp.inject_break_on_try_enable_moe)
+    {
+        /* 模拟 BASEPRI 临界区放行优先级 0 Break：TryEnableMoe 返回瞬间被 Break 抢占 */
+        g_mock_bsp.inject_break_on_try_enable_moe = false;
+        Servo_App_OnBreakIrq();
+    }
     return g_mock_bsp.moe_status;
 }
 
@@ -213,12 +221,26 @@ uint32_t BSP_Power_GetTickMs(void)
 
 uint32_t BSP_Power_EnterCritical(void)
 {
+    g_mock_bsp.critical_enter_cnt++;
     return 0U;
 }
 
-void BSP_Power_ExitCritical(uint32_t primask)
+void BSP_Power_ExitCritical(uint32_t saved_basepri)
 {
-    (void)primask;
+    (void)saved_basepri;
+    g_mock_bsp.critical_exit_cnt++;
+}
+
+uint32_t BSP_Power_EnterFaultCritical(void)
+{
+    g_mock_bsp.fault_critical_enter_cnt++;
+    return 0U;
+}
+
+void BSP_Power_ExitFaultCritical(uint32_t saved_primask)
+{
+    (void)saved_primask;
+    g_mock_bsp.fault_critical_exit_cnt++;
 }
 
 BspWaitUevStatus_t BSP_Power_WaitUpdateEvent(uint32_t timeout_ms)
@@ -249,6 +271,16 @@ bool BSP_Power_ReadTimingFromTrigger(uint32_t *out_ticks)
 void BSP_Power_MemoryBarrier(void)
 {
     g_mock_bsp.barrier_cnt++;
+}
+
+uint32_t BSP_Power_GetStackSizeBytes(void)
+{
+    return g_mock_bsp.stack_size_bytes;
+}
+
+uint32_t BSP_Power_GetStackUsedPeakBytes(void)
+{
+    return g_mock_bsp.stack_used_peak_bytes;
 }
 
 bool BSP_Uart_WriteBlocking(const uint8_t *data, uint32_t len, uint32_t timeout_ms)

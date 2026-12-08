@@ -31,7 +31,8 @@ static volatile uint32_t s_step_frames; /* 阶跃状态：已录前导稳态帧�
 
 static void sync_fault_telemetry(void)
 {
-    uint32_t primask = BSP_Power_EnterCritical();
+    /* 与优先级 0 TIM1 Break 共享故障镜像，用极短全中断原子区防止旧值覆写 Break 新锁存的故障 */
+    uint32_t primask = BSP_Power_EnterFaultCritical();
     uint32_t mask = Servo_Fault_GetMask();
     uint32_t first = Servo_Fault_GetFirst();
     g_servo.fault_mask = mask;
@@ -40,7 +41,21 @@ static void sync_fault_telemetry(void)
     {
         g_servo.state = SERVO_STATE_FAULT;
     }
-    BSP_Power_ExitCritical(primask);
+    BSP_Power_ExitFaultCritical(primask);
+}
+
+static void update_stack_watermark(void)
+{
+    uint32_t size_bytes = BSP_Power_GetStackSizeBytes();
+    uint32_t used_peak_bytes = BSP_Power_GetStackUsedPeakBytes();
+    g_servo.stack_size_bytes = size_bytes;
+    if (used_peak_bytes > g_servo.stack_peak_bytes)
+    {
+        g_servo.stack_peak_bytes = used_peak_bytes;
+    }
+    g_servo.stack_peak_pct = (size_bytes > 0U)
+                                 ? ((100.0f * (float)g_servo.stack_peak_bytes) / (float)size_bytes)
+                                 : 0.0f;
 }
 
 static float clamp_duty_max(float d)
@@ -111,9 +126,9 @@ static bool precheck_adc_and_vbus(void)
         }
     }
 
-    uint32_t primask = BSP_Power_EnterCritical();
+    uint32_t basepri = BSP_Power_EnterCritical();
     uint16_t vbus_raw_snap = g_servo.vbus_raw;
-    BSP_Power_ExitCritical(primask);
+    BSP_Power_ExitCritical(basepri);
 
     float v_pre = (float)vbus_raw_snap * BOARD_VBUS_PER_LSB;
     g_servo.vbus_v = v_pre;
@@ -142,11 +157,12 @@ static bool precheck_adc_and_vbus(void)
 
 static void stop_pwm_safe(void)
 {
-    uint32_t primask = BSP_Power_EnterCritical();
+    /* 极短全中断原子区：防止判定无故障后被 Break 抢占，返回时把 SERVO_STATE_FAULT 覆写为 IDLE */
+    uint32_t primask = BSP_Power_EnterFaultCritical();
     BSP_Power_EmergencyDisablePwm();
     clear_voltage_cmds();
     g_servo.state = Servo_Fault_HasAny() ? SERVO_STATE_FAULT : SERVO_STATE_IDLE;
-    BSP_Power_ExitCritical(primask);
+    BSP_Power_ExitFaultCritical(primask);
 }
 
 /* 统一安全开波序列：校准/命令/导出态门禁 -> 新鲜帧+母线预检 -> 50% UEV 等待 -> 临界区复核并置 MOE=1 */
@@ -179,18 +195,15 @@ static bool try_enable_pwm_stage(void)
     BSP_Power_PreparePwm();
 
     bool enabled = false;
-    uint32_t primask = BSP_Power_EnterCritical();
+    /* 外层用 BASEPRI 屏蔽快环(优先级 >= 1)，TryEnableMoe 轮询期间全程放行优先级 0 TIM1 Break */
+    uint32_t basepri = BSP_Power_EnterCritical();
     if (Servo_Fault_HasAny())
     {
-        BSP_Power_EmergencyDisablePwm();
-        clear_voltage_cmds();
-        g_servo.state = SERVO_STATE_FAULT;
+        stop_pwm_safe();
     }
     else if (g_servo.pwm_enable_cmd == 0U)
     {
-        BSP_Power_EmergencyDisablePwm();
-        clear_voltage_cmds();
-        g_servo.state = SERVO_STATE_IDLE;
+        stop_pwm_safe();
     }
     else
     {
@@ -198,23 +211,32 @@ static bool try_enable_pwm_stage(void)
         BspEnableMoeStatus_t moe_st = BSP_Power_TryEnableMoe();
         if (moe_st == BSP_MOE_OK)
         {
-            g_servo.state = SERVO_STATE_RUNNING;
-            enabled = true;
+            /* 极短全中断终检提交：防止 TryEnableMoe 返回瞬间被 Break 抢占后把 FAULT 覆写回 RUNNING */
+            uint32_t primask = BSP_Power_EnterFaultCritical();
+            if (Servo_Fault_HasAny())
+            {
+                BSP_Power_EmergencyDisablePwm();
+                clear_voltage_cmds();
+                g_servo.state = SERVO_STATE_FAULT;
+            }
+            else
+            {
+                g_servo.state = SERVO_STATE_RUNNING;
+                enabled = true;
+            }
+            BSP_Power_ExitFaultCritical(primask);
         }
         else if (moe_st == BSP_MOE_TRIPPED)
         {
             Servo_Fault_Latch(SERVO_FAULT_OCP_HW);
-            g_servo.state = SERVO_STATE_FAULT;
         }
         else
         {
             Servo_Fault_Latch(SERVO_FAULT_INIT_FAIL);
-            g_servo.state = SERVO_STATE_FAULT;
         }
     }
-    g_servo.fault_mask = Servo_Fault_GetMask();
-    g_servo.first_fault = Servo_Fault_GetFirst();
-    BSP_Power_ExitCritical(primask);
+    sync_fault_telemetry();
+    BSP_Power_ExitCritical(basepri);
     return enabled;
 }
 
@@ -256,6 +278,9 @@ void Servo_App_Init(void)
     g_servo.timing_overrun_cnt = 0U;
     g_servo.adc_pair_miss_cnt = 0U;
     g_servo.timing_max_us = 0.0f;
+    g_servo.stack_size_bytes = 0U;
+    g_servo.stack_peak_bytes = 0U;
+    g_servo.stack_peak_pct = 0.0f;
 
     g_servo.curr_kp_cmd = BOARD_CURR_KP_DEFAULT;
     g_servo.curr_ki_cmd = BOARD_CURR_KI_DEFAULT;
@@ -309,11 +334,11 @@ void Servo_App_Init(void)
             }
 
             uint16_t sample[3];
-            uint32_t primask = BSP_Power_EnterCritical();
+            uint32_t basepri = BSP_Power_EnterCritical();
             sample[0] = g_servo.adc_raw[0];
             sample[1] = g_servo.adc_raw[1];
             sample[2] = g_servo.adc_raw[2];
-            BSP_Power_ExitCritical(primask);
+            BSP_Power_ExitCritical(basepri);
 
             sum[0] += sample[0];
             sum[1] += sample[1];
@@ -366,6 +391,7 @@ void Servo_App_Init(void)
     s_tick_led = BSP_Power_GetTickMs();
     s_tick_1ms = s_tick_led;
     s_last_adc_irq_cnt = g_servo.adc_irq_cnt;
+    update_stack_watermark();
 }
 
 void Servo_App_OnAdcIrq(void)
@@ -659,12 +685,13 @@ static void servo_step_1ms(void)
     g_servo.scope_state = sc_st;
     g_servo.scope_count = sc_cnt;
     g_servo.timing_max_us = ((float)g_servo.timing_ticks_max * 1000000.0f) / BOARD_TIM1_CLK_HZ;
+    update_stack_watermark();
     if (Servo_Fault_HasAny())
     {
-        uint32_t primask = BSP_Power_EnterCritical();
+        uint32_t basepri = BSP_Power_EnterCritical();
         g_servo.pwm_enable_cmd = 0U;
         clear_voltage_cmds();
-        BSP_Power_ExitCritical(primask);
+        BSP_Power_ExitCritical(basepri);
     }
 }
 
@@ -703,7 +730,7 @@ void Servo_App_Poll(void)
     if (step_cmd != 0U)
     {
         g_servo.step_trigger_cmd = 0U;
-        uint32_t primask = BSP_Power_EnterCritical();
+        uint32_t basepri = BSP_Power_EnterCritical();
         if (!Servo_Fault_HasAny() &&
             (g_servo.state == SERVO_STATE_RUNNING) &&
             (g_servo.drive_mode == (uint8_t)SERVO_MODE_CURR_LOCK) &&
@@ -712,7 +739,7 @@ void Servo_App_Poll(void)
             s_step_frames = 0U;
             s_step_active = true;
         }
-        BSP_Power_ExitCritical(primask);
+        BSP_Power_ExitCritical(basepri);
     }
 
     /* 响应 Live Watch 录波命令：1=Arm，2=安全态启动分片 CSV 导出（MOE=1 时自动被底层拒绝） */

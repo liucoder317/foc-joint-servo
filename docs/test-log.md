@@ -166,3 +166,24 @@
 ![M3.1 锁轴 -1.0 A 反向电流阶跃实测与模型对标](images/m3_step_neg1a.svg)
 
 ![M3.1 锁轴 +1.4 A @ 0.35 V 电压圆限幅与条件抗饱和实测](images/m3_step_sat035v.svg)
+
+---
+
+## 硬实时优化、BASEPRI 分级临界区与主栈安全验收（2026-12-08）
+
+- **目标**：在接入旋转态编码器与外环控制前，压降 20 kHz 快环 CPU 占用、建立“永不屏蔽硬件过流 Break”的分级临界区，并建立“静态 `--callgraph` + 启动栈染色运行期高水位 + 硬件溢出急停布局”三层栈安全防线。
+- **核心改动**：
+  - **快环热路径与内存布局**：`ADC1_2_IRQHandler` 绕开双 `HAL_ADC_IRQHandler` 直清 `ADC2->ISR` 并直调快环；`ADC1/2->JDR` 与 `BSRR` 测时脚直驱寄存器；电流矢量限幅改平方比较剔除 `hypotf()`；开启 AC6 LTO、Flash 指令预取，并通过自定义 Scatter 文件将 `TIM1_BRK`、`ADC1_2`、`Servo_App_OnAdcIrq` 与 `FOC_*` 迁入零等待 `CCMRAM`（`0x10000000`）。
+  - **中断分级与 `BASEPRI` 临界区**：严格分级 `TIM1_BRK_TIM15_IRQn (0)` > `ADC1_2_IRQn (1)` > `SysTick_IRQn (15)`（`NVIC_PRIORITYGROUP_4`）。常规临界区 `BSP_Power_EnterCritical()` 改为 `MSR BASEPRI_MAX`（屏蔽门槛 `0x10`，只挡优先级 `≥ 1` 的中断，**全程放行优先级 `0` 硬件过流 Break**）；仅与 `TIM1_BRK` 共享的故障位锁存与状态机最终提交使用极短 `BSP_Power_EnterFaultCritical()`（`PRIMASK`）保原子性，避免被 Break 抢占导致丢故障或覆写 `SERVO_STATE_FAULT`；`BSP_Power_EmergencyDisablePwm()` 写 `MOE=0` 后补 `__DSB()`。
+  - **主栈底部 `UNINIT` 保护与高水位统计**：将 2048 B 主栈独立划为 `RW_IRAM_STACK`（`0x20000000..0x20000800`，`UNINIT`）置于 `SRAM1` 最底端（向下溢出即踩未映射地址触发硬件 Fault 急停，且 `__scatterload` 不清零）；`Reset_Handler` 入口零压栈全量涂色 `0xA5A5A5A5`，1 ms 慢环持续刷新 `g_servo.stack_size_bytes / stack_peak_bytes / stack_peak_pct`。
+- **实测与静态分析结果**：
+
+| 验收项 | 实测 / 分析结果 | 目标门槛 | 结论 |
+| :--- | :--- | :--- | :---: |
+| **主机单测 + 静态检查** | 47/47 PASSED（`foc` 22 + `servo` 17 + `can_proto` 8）+ `check_repo.py` / Cppcheck 0 报错 | 全绿 | 通过 |
+| **Keil AC6 全量编译** | `0 Error(s), 0 Warning(s)`；`RW_IRAM_STACK` 实核为 `0x20000000, 0x800, ABSOLUTE, UNINIT` | 0 Error / 0 Warning | 通过 |
+| **NVIC 与 `BASEPRI` 断点实核** | NVIC 实核 `TIM1_BRK=0`、`ADC1_2=1`、`SysTick=15`、`PRIGROUP=3`；`EnterCritical` 内 `BASEPRI=0x10, PRIMASK=0x0`；`EnterFaultCritical` 内 `PRIMASK=0x1`，退出均恢复 `0x0` | 与设计完全一致 | 通过 |
+| **24 V 锁轴 `+1.0 A` 阶跃快环耗时** | 峰值 `1352 ticks @ 170 MHz` = **`7.95 µs`**（较优化前 `17.21 µs` 压降 **53.8%**，距 `23.2 µs` 硬预算留 `15.25 µs` 余量）；`timing_overrun_cnt = 0`、`adc_pair_miss_cnt = 0` | `≤ 10.0 µs` | 通过 |
+| **`--callgraph` 静态栈深估算** | `main = 360 B`（补计断链 `snprintf/_printf_fp_dec_real` 后估算 `628 B`）+ `ADC1_2_ISR = 232 B (+108 hw)` + `TIM1_BRK_ISR = 20 B (+108 hw)` ⇒ 最坏嵌套保守上限 **`~1096 B / 2048 B (53.5%)`** | `< 60%` | 通过 |
+| **运行期栈高水位实测** | 上电待机 `376 B (18.36%)`；`Memory 1 (0x20000000)` 栈底呈完整 `A5 A5 A5 A5`；24 V 阶跃 + 256 帧浮点 CSV 导出并发后峰值 **`800 B / 2048 B (39.06%)`**（`scope_export_ok = 1`） | `< 1228 B (< 60%)` | 通过 |
+| **软件注入 `TIM1_BRK` 急停验证** | 写 `TIM1->EGR.BG = 1` 后 `LED3` 立即亮起、`state = SERVO_STATE_FAULT`、`first_fault = fault_mask = 0x10 (SERVO_FAULT_OCP_HW)`、`brk_irq_cnt = 1`、`pwm_enable_cmd` 自动清零不可绕过，注入后主栈峰值保持 **`800 B (39.06%)`** | 立即锁存不断采样 | 通过 |

@@ -8,6 +8,11 @@
 #include "tim.h"
 
 #include <math.h>
+#include <stdint.h>
+
+/* 由启动文件 startup_stm32g431xx.s 导出的主栈起止边界符号（位于 SRAM1 底部 UNINIT 段） */
+extern uint32_t g_main_stack_base[];
+extern uint32_t g_main_stack_top[];
 
 /* 模拟前端：开 3 路 OPAMP -> 双 ADC 校准 -> 启 ADC1(无中断)+ADC2(开中断) -> 启 TIM1(MOE=0, TRGO2=OC4REF) */
 bool BSP_Power_InitAnalog(void)
@@ -93,19 +98,19 @@ BspHwOcpStatus_t BSP_Power_EnableHwOcp(float w_offset_lsb, float ocp_a, uint16_t
     HAL_Delay(1U);
 
     /* 临界区内清一次启动毛刺 BIF，经 DSB 与回读确保清标志落盘后再核验静态电平与 BIF；此后不再清除 BIF */
-    uint32_t primask = BSP_Power_EnterCritical();
+    uint32_t basepri = BSP_Power_EnterCritical();
     __HAL_TIM_CLEAR_FLAG(&htim1, TIM_FLAG_BREAK);
     __DSB();
     (void)TIM1->SR;
     if ((HAL_COMP_GetOutputLevel(&hcomp1) == COMP_OUTPUT_LEVEL_HIGH) ||
         (__HAL_TIM_GET_FLAG(&htim1, TIM_FLAG_BREAK) != RESET))
     {
-        BSP_Power_ExitCritical(primask);
+        BSP_Power_ExitCritical(basepri);
         return BSP_HW_OCP_TRIPPED;
     }
 
     __HAL_TIM_ENABLE_IT(&htim1, TIM_IT_BREAK);
-    BSP_Power_ExitCritical(primask);
+    BSP_Power_ExitCritical(basepri);
     return BSP_HW_OCP_OK;
 }
 
@@ -190,6 +195,7 @@ void BSP_Power_EmergencyDisablePwm(void)
     if ((RCC->APB2ENR & RCC_APB2ENR_TIM1EN) != 0U)
     {
         TIM1->BDTR &= ~TIM_BDTR_MOE;
+        __DSB();
     }
 }
 
@@ -236,17 +242,39 @@ uint32_t BSP_Power_GetTickMs(void)
 
 uint32_t BSP_Power_EnterCritical(void)
 {
-    uint32_t primask = __get_PRIMASK();
-    __disable_irq();
-    return primask;
+    uint32_t saved_basepri = __get_BASEPRI();
+    const uint32_t mask = (BOARD_IRQ_PRIO_FAST << (8U - __NVIC_PRIO_BITS)) & 0xFFU;
+    /* BASEPRI_MAX 仅在门槛更严格时收紧，绝不放宽嵌套临界区，且永远放行优先级 0 的 TIM1 Break */
+    __set_BASEPRI_MAX(mask);
+    __DSB();
+    __ISB();
+    return saved_basepri;
 }
 
-void BSP_Power_ExitCritical(uint32_t primask)
+void BSP_Power_ExitCritical(uint32_t saved_basepri)
 {
-    if (primask == 0U)
+    __DSB();
+    __set_BASEPRI(saved_basepri);
+    __ISB();
+}
+
+uint32_t BSP_Power_EnterFaultCritical(void)
+{
+    uint32_t saved_primask = __get_PRIMASK();
+    __disable_irq();
+    __DSB();
+    __ISB();
+    return saved_primask;
+}
+
+void BSP_Power_ExitFaultCritical(uint32_t saved_primask)
+{
+    __DSB();
+    if (saved_primask == 0U)
     {
         __enable_irq();
     }
+    __ISB();
 }
 
 BspWaitUevStatus_t BSP_Power_WaitUpdateEvent(uint32_t timeout_ms)
@@ -310,4 +338,39 @@ bool BSP_Power_ReadTimingFromTrigger(uint32_t *out_ticks)
 void BSP_Power_MemoryBarrier(void)
 {
     __DMB();
+}
+
+uint32_t BSP_Power_GetStackSizeBytes(void)
+{
+    uintptr_t base = (uintptr_t)g_main_stack_base;
+    uintptr_t top = (uintptr_t)g_main_stack_top;
+    return (top > base) ? (uint32_t)(top - base) : 0U;
+}
+
+uint32_t BSP_Power_GetStackUsedPeakBytes(void)
+{
+    uintptr_t base = (uintptr_t)g_main_stack_base;
+    uintptr_t top = (uintptr_t)g_main_stack_top;
+    if (top <= base)
+    {
+        return 0U;
+    }
+
+    uint32_t total_bytes = (uint32_t)(top - base);
+    uint32_t total_words = total_bytes / (uint32_t)sizeof(uint32_t);
+    const volatile uint32_t *words = (const volatile uint32_t *)base;
+
+    /* 从栈底（低地址）向上扫描未踩踏的 0xA5A5A5A5 染色字，得出真实历史栈高水位 */
+    uint32_t free_words = 0U;
+    while (free_words < total_words)
+    {
+        if (words[free_words] != BOARD_STACK_PAINT_PATTERN)
+        {
+            break;
+        }
+        free_words++;
+    }
+
+    uint32_t free_bytes = free_words * (uint32_t)sizeof(uint32_t);
+    return (total_bytes > free_bytes) ? (total_bytes - free_bytes) : 0U;
 }

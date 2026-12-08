@@ -66,6 +66,11 @@ typedef struct
     volatile uint32_t timing_overrun_cnt;   /* 跨过波谷无效/超时次数 */
     volatile uint32_t adc_pair_miss_cnt;    /* ReadInjectedRaw 缺 ADC1 JEOS 返回 false 次数 */
     volatile float timing_max_us;           /* 峰值耗时 (us)，1 ms 慢环换算 */
+
+    /* 主栈运行期高水位遥测（基于启动 0xA5A5A5A5 染色，1 ms 慢环刷新） */
+    volatile uint32_t stack_size_bytes;     /* 主栈总容量 (B)，默认 2048 B */
+    volatile uint32_t stack_peak_bytes;     /* 运行期历史峰值已用栈深 (B) */
+    volatile float stack_peak_pct;          /* 历史峰值栈占用率 (%)，验收红线 < 60% */
 } ServoTelemetry_t;
 
 extern ServoTelemetry_t g_servo;

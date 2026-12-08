@@ -39,6 +39,13 @@ typedef struct
     uint32_t disable_break_it_cnt;
     uint32_t barrier_cnt;
     uint32_t heartbeat_toggle_cnt;
+    uint32_t critical_enter_cnt;
+    uint32_t critical_exit_cnt;
+    uint32_t fault_critical_enter_cnt;
+    uint32_t fault_critical_exit_cnt;
+    bool inject_break_on_try_enable_moe;
+    uint32_t stack_size_bytes;
+    uint32_t stack_used_peak_bytes;
 
     char uart_buf[MOCK_UART_BUF_SIZE];
     uint32_t uart_len;

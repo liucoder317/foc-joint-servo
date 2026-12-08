@@ -41,17 +41,23 @@ void BSP_Power_EmergencyDisablePwm(void);
 /* 一次读出 4 路注入采样（先核验并清除 ADC1 JEOS）：i_raw[0..2]=U/V/W，vbus_raw=母线 */
 bool BSP_Power_ReadInjectedRaw(uint16_t i_raw[3], uint16_t *vbus_raw);
 
-/* 指示灯、调试脚、时间与临界区封装（让 servo 层零 HAL 依赖） */
+/* 指示灯、调试脚、时间与分级临界区封装（让 servo 层零 HAL/CMSIS 依赖） */
 void BSP_Power_SetFaultLed(bool on);
 void BSP_Power_ToggleHeartbeatLed(void);
 void BSP_Power_SetDebugPin(bool high);
 uint32_t BSP_Power_GetTickMs(void);
+/* 常规 BASEPRI 临界区：屏蔽优先级 >= BOARD_IRQ_PRIO_FAST 的中断，永不屏蔽优先级 0 的 TIM1 Break */
 uint32_t BSP_Power_EnterCritical(void);
-void BSP_Power_ExitCritical(uint32_t primask);
+void BSP_Power_ExitCritical(uint32_t saved_basepri);
+/* 极短 PRIMASK 故障原子区：仅用于与优先级 0 TIM1 Break 共享的故障锁存与状态终检提交（禁止含循环或延时） */
+uint32_t BSP_Power_EnterFaultCritical(void);
+void BSP_Power_ExitFaultCritical(uint32_t saved_primask);
 
-/* 首拍安全等待（只清 UIF 不动 BIF ）、MOE 查询、触发-> 写CCR 耗时测量与内存屏障*/
+/* 首拍安全等待（只清 UIF 不动 BIF ）、MOE 查询、触发->写CCR 耗时测量、内存屏障与主栈高水位 */
 BspWaitUevStatus_t BSP_Power_WaitUpdateEvent(uint32_t timeout_ms);
 bool BSP_Power_IsMoeEnabled(void);
 bool BSP_Power_ReadTimingFromTrigger(uint32_t *out_ticks);
 void BSP_Power_MemoryBarrier(void);
+uint32_t BSP_Power_GetStackSizeBytes(void);
+uint32_t BSP_Power_GetStackUsedPeakBytes(void);
 #endif /* BSP_POWER_H */

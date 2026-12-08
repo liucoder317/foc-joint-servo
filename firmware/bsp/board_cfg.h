@@ -53,4 +53,12 @@
 #define BOARD_CURR_V_DEBUG_MAX_V (11.1f)      /* 调试上限硬封顶，再与本拍 SVPWM 调制圆取小 */
 #define BOARD_STEP_PRE_FRAMES (32U)           /* 阶跃前导稳态帧数（32 帧 = 1.6 ms，后 224 帧阶跃） */
 
+/* 中断抢占优先级分级（NVIC_PRIORITYGROUP_4，数值越小优先级越高） */
+#define BOARD_IRQ_PRIO_BREAK (0U) /* TIM1 硬件过流 Break：最高优先级，永不被 BASEPRI 常规临界区屏蔽 */
+#define BOARD_IRQ_PRIO_FAST (1U)  /* 20 kHz ADC 注入快环，同时作为 BASEPRI 常规临界区屏蔽门槛 */
+
+/* 主栈启动染色魔数与运行期高水位告警红线（2048 B 主栈，< 60% 即 < 1228 B） */
+#define BOARD_STACK_PAINT_PATTERN (0xA5A5A5A5UL)
+#define BOARD_STACK_WARN_PCT (60.0f)
+
 #endif /* BOARD_CFG_H */
