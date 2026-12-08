@@ -2,6 +2,8 @@
 #include "foc_transform.h"
 #include "foc_svpwm.h"
 #include "foc_pi.h"
+#include "foc_encoder.h"
+#include "foc_speed_pi.h"
 #include "servo_openloop.h"
 
 #include <float.h>
@@ -613,6 +615,303 @@ static void test_svpwm_max_voltage_and_pi_chain(void)
     ASSERT_FLOAT_NEAR(max_duty, 0.90f, 1e-3f);
 }
 
+static void test_encoder_wraparound_dir_and_zero_align(void)
+{
+    FocEncoder_t enc;
+    const FocEncoderCfg_t cfg = {
+        .cpr = 4000U,
+        .pole_pairs = 4U,
+        .dir = 1,
+        .speed_lpf_alpha = 1.0f
+    };
+
+    /* 1. 上电初始化在 65530，正转跨越 65535 -> 0 到 10（净增 +16 格） */
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg, 65530U));
+    ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc, 10U));
+    ASSERT_TRUE(enc.total_counts == (int64_t)(65530 + 16));
+
+    /* 2. 反转跨越 0 -> 65535 回到 65520（净减 -26 格） */
+    ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc, 65520U));
+    ASSERT_TRUE(enc.total_counts == (int64_t)(65530 + 16 - 26));
+
+    /* 3. 在任意多圈非零位置执行零点标定：标定瞬间机械角与电角度归零 */
+    FOC_Encoder_SetZero(&enc);
+    ASSERT_FLOAT_NEAR(enc.mech_angle_rad, 0.0f, 1e-6f);
+    ASSERT_FLOAT_NEAR(enc.elec_angle_rad, 0.0f, 1e-6f);
+
+    /* 4. 正转 250 格（4000 格/圈 -> 1/16 机械圈 -> 4 对极下 1/4 电周期 = pi/2） */
+    ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc, (uint16_t)(65520U + 250U)));
+    ASSERT_FLOAT_NEAR(enc.mech_angle_rad, TEST_TWO_PI * (250.0f / 4000.0f), 1e-5f);
+    ASSERT_FLOAT_NEAR(enc.elec_angle_rad, 0.5f * TEST_PI, 1e-5f);
+
+    /* 5. 从零点反转 1 格（验证负数取余修正后仍严格落在 [0, 2*pi)） */
+    ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc, (uint16_t)(65520U - 1U)));
+    ASSERT_FLOAT_NEAR(enc.mech_angle_rad, TEST_TWO_PI * (3999.0f / 4000.0f), 1e-5f);
+    ASSERT_FLOAT_NEAR(enc.elec_angle_rad, TEST_TWO_PI * (3996.0f / 4000.0f), 1e-5f);
+
+    /* 6. 方向取反 dir = -1：原始计数值增加 100 格，累计总格数应减少 100 格 */
+    FocEncoder_t enc_rev;
+    const FocEncoderCfg_t cfg_rev = {
+        .cpr = 65536U,
+        .pole_pairs = 4U,
+        .dir = -1,
+        .speed_lpf_alpha = 1.0f
+    };
+    ASSERT_TRUE(FOC_Encoder_Init(&enc_rev, &cfg_rev, 0U));
+    ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc_rev, 100U));
+    ASSERT_TRUE(enc_rev.total_counts == -100);
+    ASSERT_TRUE((enc_rev.mech_angle_rad >= 0.0f) && (enc_rev.mech_angle_rad < TEST_TWO_PI));
+    ASSERT_TRUE((enc_rev.elec_angle_rad >= 0.0f) && (enc_rev.elec_angle_rad < TEST_TWO_PI));
+
+    /* 7. Reset 保留配置与零点偏移，并清空转速 */
+    enc.speed_raw_rad_s = 12.3f;
+    enc.speed_rad_s = 9.8f;
+    const int32_t saved_offset = enc.zero_offset_counts;
+    FOC_Encoder_Reset(&enc, 65520U);
+    ASSERT_TRUE(enc.zero_offset_counts == saved_offset);
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(enc.speed_rad_s, 0.0f, 0.0f);
+}
+
+static void test_encoder_speed_m_method_and_lpf(void)
+{
+    FocEncoder_t enc;
+    const FocEncoderCfg_t cfg_no_lpf = {
+        .cpr = 4000U,
+        .pole_pairs = 4U,
+        .dir = 1,
+        .speed_lpf_alpha = 1.0f
+    };
+    const float dt_s = 1e-3f;
+
+    /* 1. 无滤波（alpha = 1.0f）：1 ms 走 40 格（含 65535->0 回绕）= 10 rps = 20*pi rad/s */
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg_no_lpf, 65520U));
+    ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc, (uint16_t)(65520U + 40U)));
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeed(&enc, dt_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s, 10.0f * TEST_TWO_PI, 1e-3f);
+    ASSERT_FLOAT_NEAR(enc.speed_rad_s, 10.0f * TEST_TWO_PI, 1e-3f);
+
+    /* 2. 反转 1 ms 走 -20 格 = -5 rps = -10*pi rad/s */
+    ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc, (uint16_t)(65520U + 20U)));
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeed(&enc, dt_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s, -5.0f * TEST_TWO_PI, 1e-3f);
+    ASSERT_FLOAT_NEAR(enc.speed_rad_s, -5.0f * TEST_TWO_PI, 1e-3f);
+
+    /* 3. 一阶低通滤波（alpha = 0.25f）：逐步逼近阶跃速度 */
+    const FocEncoderCfg_t cfg_lpf = {
+        .cpr = 4000U,
+        .pole_pairs = 4U,
+        .dir = 1,
+        .speed_lpf_alpha = 0.25f
+    };
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg_lpf, 0U));
+    const float target_rad_s = 10.0f * TEST_TWO_PI;
+
+    uint16_t raw = 0U;
+    raw = (uint16_t)(raw + 40U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc, raw));
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeed(&enc, dt_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s, target_rad_s, 1e-3f);
+    ASSERT_FLOAT_NEAR(enc.speed_rad_s, 0.25f * target_rad_s, 1e-3f);
+
+    raw = (uint16_t)(raw + 40U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc, raw));
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeed(&enc, dt_s));
+    ASSERT_FLOAT_NEAR(enc.speed_rad_s, 0.4375f * target_rad_s, 1e-3f);
+
+    for (int i = 0; i < 40; i++)
+    {
+        raw = (uint16_t)(raw + 40U);
+        ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc, raw));
+        ASSERT_TRUE(FOC_Encoder_UpdateSpeed(&enc, dt_s));
+    }
+    ASSERT_FLOAT_NEAR(enc.speed_rad_s, target_rad_s, 1e-2f);
+}
+
+static void test_encoder_invalid_inputs_preserve_state(void)
+{
+    FocEncoder_t enc;
+    const FocEncoderCfg_t ok_cfg = {4000U, 4U, 1, 0.5f};
+
+    /* 1. 非法初始化全部返回 false 且 initialized 保持 false */
+    ASSERT_TRUE(!FOC_Encoder_Init(NULL, &ok_cfg, 0U));
+    ASSERT_TRUE(!FOC_Encoder_Init(&enc, NULL, 0U));
+    ASSERT_TRUE(!enc.initialized);
+
+    FocEncoderCfg_t bad_cfg = ok_cfg;
+    bad_cfg.cpr = 0U;
+    ASSERT_TRUE(!FOC_Encoder_Init(&enc, &bad_cfg, 0U));
+
+    bad_cfg = ok_cfg;
+    bad_cfg.pole_pairs = 0U;
+    ASSERT_TRUE(!FOC_Encoder_Init(&enc, &bad_cfg, 0U));
+
+    bad_cfg = ok_cfg;
+    bad_cfg.dir = 0;
+    ASSERT_TRUE(!FOC_Encoder_Init(&enc, &bad_cfg, 0U));
+
+    bad_cfg = ok_cfg;
+    bad_cfg.dir = 2;
+    ASSERT_TRUE(!FOC_Encoder_Init(&enc, &bad_cfg, 0U));
+
+    bad_cfg = ok_cfg;
+    bad_cfg.speed_lpf_alpha = 0.0f;
+    ASSERT_TRUE(!FOC_Encoder_Init(&enc, &bad_cfg, 0U));
+
+    bad_cfg = ok_cfg;
+    bad_cfg.speed_lpf_alpha = 1.01f;
+    ASSERT_TRUE(!FOC_Encoder_Init(&enc, &bad_cfg, 0U));
+
+    bad_cfg = ok_cfg;
+    bad_cfg.speed_lpf_alpha = NAN;
+    ASSERT_TRUE(!FOC_Encoder_Init(&enc, &bad_cfg, 0U));
+
+    /* 2. 未初始化对象调接口安全拦截 */
+    ASSERT_TRUE(!FOC_Encoder_UpdateAngle(&enc, 10U));
+    ASSERT_TRUE(!FOC_Encoder_UpdateSpeed(&enc, 1e-3f));
+    FOC_Encoder_Reset(&enc, 10U);
+    FOC_Encoder_SetZero(&enc);
+    FOC_Encoder_Reset(NULL, 0U);
+    FOC_Encoder_SetZero(NULL);
+    ASSERT_TRUE(!FOC_Encoder_UpdateAngle(NULL, 0U));
+    ASSERT_TRUE(!FOC_Encoder_UpdateSpeed(NULL, 1e-3f));
+
+    /* 3. 合法初始化后，异常 dt_s / 溢出不得破坏测速基线与速度状态 */
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &ok_cfg, 0U));
+    ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc, 40U));
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeed(&enc, 1e-3f));
+    const int64_t saved_counts = enc.last_speed_counts;
+    const float saved_raw = enc.speed_raw_rad_s;
+    const float saved_filt = enc.speed_rad_s;
+
+    ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc, 80U));
+    ASSERT_TRUE(!FOC_Encoder_UpdateSpeed(&enc, 0.0f));
+    ASSERT_TRUE(!FOC_Encoder_UpdateSpeed(&enc, -1e-3f));
+    ASSERT_TRUE(!FOC_Encoder_UpdateSpeed(&enc, NAN));
+    ASSERT_TRUE(!FOC_Encoder_UpdateSpeed(&enc, INFINITY));
+    ASSERT_TRUE(!FOC_Encoder_UpdateSpeed(&enc, 1e-38f));
+
+    ASSERT_TRUE(enc.last_speed_counts == saved_counts);
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s, saved_raw, 0.0f);
+    ASSERT_FLOAT_NEAR(enc.speed_rad_s, saved_filt, 0.0f);
+}
+
+static void assert_speed_pi_invalid_zero_out(FocSpeedPiOut_t r)
+{
+    ASSERT_TRUE(!r.valid);
+    ASSERT_TRUE(!r.saturated);
+    ASSERT_FLOAT_NEAR(r.iq_requested, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(r.iq_effective, 0.0f, 0.0f);
+}
+
+static void test_speed_pi_linear_and_reset(void)
+{
+    FocSpeedPi_t pi;
+    FOC_SpeedPi_Init(&pi, 0.05f, 2.0f);
+    const float dt_s = 1e-3f;
+    const float iq_lim = 3.0f;
+
+    /* 第 1 拍：err = 10 rad/s -> P = 0.5 A, delta_i = 0.02 A, total = 0.52 A */
+    const FocSpeedPiOut_t s1 = FOC_SpeedPi_Step(&pi, 10.0f, 0.0f, dt_s, iq_lim);
+    ASSERT_TRUE(s1.valid);
+    ASSERT_TRUE(!s1.saturated);
+    ASSERT_FLOAT_NEAR(s1.iq_requested, 0.52f, 1e-6f);
+    ASSERT_FLOAT_NEAR(s1.iq_effective, 0.52f, 1e-6f);
+    ASSERT_FLOAT_NEAR(pi.integral, 0.02f, 1e-6f);
+
+    /* 第 2 拍：err = -5 rad/s -> P = -0.25 A, integral = 0.01 A, total = -0.24 A */
+    const FocSpeedPiOut_t s2 = FOC_SpeedPi_Step(&pi, 5.0f, 10.0f, dt_s, iq_lim);
+    ASSERT_TRUE(s2.valid);
+    ASSERT_TRUE(!s2.saturated);
+    ASSERT_FLOAT_NEAR(s2.iq_requested, -0.24f, 1e-6f);
+    ASSERT_FLOAT_NEAR(s2.iq_effective, -0.24f, 1e-6f);
+    ASSERT_FLOAT_NEAR(pi.integral, 0.01f, 1e-6f);
+
+    /* Reset 清零积分且保留 kp/ki */
+    FOC_SpeedPi_Reset(&pi);
+    ASSERT_FLOAT_NEAR(pi.integral, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(pi.kp, 0.05f, 0.0f);
+    ASSERT_FLOAT_NEAR(pi.ki, 2.0f, 0.0f);
+}
+
+static void test_speed_pi_clamp_and_anti_windup(void)
+{
+    FocSpeedPi_t pi;
+    FOC_SpeedPi_Init(&pi, 0.1f, 10.0f);
+    const float dt_s = 1e-3f;
+    const float iq_lim = 2.0f;
+
+    /* 1. 正向顶死 +2.0 A：同向正误差时积分严格冻结 */
+    pi.integral = 1.90f;
+    const FocSpeedPiOut_t pos_sat = FOC_SpeedPi_Step(&pi, 10.0f, 0.0f, dt_s, iq_lim);
+    ASSERT_TRUE(pos_sat.valid);
+    ASSERT_TRUE(pos_sat.saturated);
+    ASSERT_FLOAT_NEAR(pos_sat.iq_effective, iq_lim, 1e-6f);
+    ASSERT_FLOAT_NEAR(pi.integral, 1.90f, 1e-6f);
+
+    /* 2. 仍处于正饱和边缘，但误差反转（err = -1 -> delta_i = -0.01），首拍立即退饱和 */
+    pi.integral = 2.50f;
+    const FocSpeedPiOut_t pos_unwind = FOC_SpeedPi_Step(&pi, 9.0f, 10.0f, dt_s, iq_lim);
+    ASSERT_TRUE(pos_unwind.valid);
+    ASSERT_TRUE(pos_unwind.saturated);
+    ASSERT_FLOAT_NEAR(pos_unwind.iq_effective, iq_lim, 1e-6f);
+    ASSERT_FLOAT_NEAR(pi.integral, 2.49f, 1e-6f);
+
+    /* 3. 负向顶死 -2.0 A：同向负误差冻结，反向正误差首拍退饱和 */
+    pi.integral = -1.90f;
+    const FocSpeedPiOut_t neg_sat = FOC_SpeedPi_Step(&pi, -10.0f, 0.0f, dt_s, iq_lim);
+    ASSERT_TRUE(neg_sat.valid);
+    ASSERT_TRUE(neg_sat.saturated);
+    ASSERT_FLOAT_NEAR(neg_sat.iq_effective, -iq_lim, 1e-6f);
+    ASSERT_FLOAT_NEAR(pi.integral, -1.90f, 1e-6f);
+
+    pi.integral = -2.50f;
+    const FocSpeedPiOut_t neg_unwind = FOC_SpeedPi_Step(&pi, 1.0f, 0.0f, dt_s, iq_lim);
+    ASSERT_TRUE(neg_unwind.valid);
+    ASSERT_TRUE(neg_unwind.saturated);
+    ASSERT_FLOAT_NEAR(neg_unwind.iq_effective, -iq_lim, 1e-6f);
+    ASSERT_FLOAT_NEAR(pi.integral, -2.49f, 1e-6f);
+}
+
+static void test_speed_pi_invalid_inputs_preserve_state(void)
+{
+    FOC_SpeedPi_Init(NULL, 0.1f, 1.0f);
+    FOC_SpeedPi_Reset(NULL);
+
+    FocSpeedPi_t pi;
+    FOC_SpeedPi_Init(&pi, 0.1f, 10.0f);
+    pi.integral = 0.35f;
+
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_Step(NULL, 10.0f, 0.0f, 1e-3f, 2.0f));
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_Step(&pi, NAN, 0.0f, 1e-3f, 2.0f));
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_Step(&pi, 10.0f, INFINITY, 1e-3f, 2.0f));
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_Step(&pi, 10.0f, 0.0f, -1e-3f, 2.0f));
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_Step(&pi, 10.0f, 0.0f, NAN, 2.0f));
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_Step(&pi, 10.0f, 0.0f, 1e-3f, 0.0f));
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_Step(&pi, 10.0f, 0.0f, 1e-3f, -1.0f));
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_Step(&pi, 10.0f, 0.0f, 1e-3f, INFINITY));
+    ASSERT_FLOAT_NEAR(pi.integral, 0.35f, 0.0f);
+
+    /* 中间结果溢出保护 */
+    pi.kp = FLT_MAX;
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_Step(&pi, 2.0f, 0.0f, 1e-3f, 2.0f));
+    ASSERT_FLOAT_NEAR(pi.integral, 0.35f, 0.0f);
+    pi.kp = 0.1f;
+
+    /* 内部状态为 NaN 时拒绝计算 */
+    pi.ki = NAN;
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_Step(&pi, 10.0f, 0.0f, 1e-3f, 2.0f));
+    ASSERT_FLOAT_NEAR(pi.integral, 0.35f, 0.0f);
+    pi.ki = 10.0f;
+
+    /* dt_s == 0.0f 为合法边界：比例正常，积分不变 */
+    const FocSpeedPiOut_t dt0 = FOC_SpeedPi_Step(&pi, 10.0f, 0.0f, 0.0f, 2.0f);
+    ASSERT_TRUE(dt0.valid);
+    ASSERT_TRUE(!dt0.saturated);
+    ASSERT_FLOAT_NEAR(dt0.iq_effective, 1.35f, 1e-6f);
+    ASSERT_FLOAT_NEAR(pi.integral, 0.35f, 0.0f);
+}
+
 static void dump_svpwm_csv(const char *path)
 {
     FILE *fp = fopen(path, "w");
@@ -660,6 +959,12 @@ int main(int argc, char **argv)
     RUN_TEST(test_pi_anti_windup_freeze_and_unwind);
     RUN_TEST(test_pi_invalid_inputs_preserve_state);
     RUN_TEST(test_svpwm_max_voltage_and_pi_chain);
+    RUN_TEST(test_encoder_wraparound_dir_and_zero_align);
+    RUN_TEST(test_encoder_speed_m_method_and_lpf);
+    RUN_TEST(test_encoder_invalid_inputs_preserve_state);
+    RUN_TEST(test_speed_pi_linear_and_reset);
+    RUN_TEST(test_speed_pi_clamp_and_anti_windup);
+    RUN_TEST(test_speed_pi_invalid_inputs_preserve_state);
 
     if ((argc >= 2) && (g_test_failed == 0))
     {
