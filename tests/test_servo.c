@@ -265,7 +265,9 @@ static void test_app_idle_to_running_sequence_and_duty_clamp(void)
     ASSERT_TRUE(g_mock_bsp.moe_enabled);
     ASSERT_TRUE(g_mock_bsp.wait_uev_cnt >= 1U);
     ASSERT_TRUE(g_mock_bsp.prepare_pwm_cnt >= 1U);
-    ASSERT_TRUE(g_mock_bsp.try_enable_moe_cnt >= 1U);
+    ASSERT_TRUE(g_mock_bsp.request_moe_cnt >= 1U);
+    ASSERT_TRUE(g_mock_bsp.request_moe_under_primask);
+    ASSERT_TRUE(g_mock_bsp.wait_moe_ready_cnt >= 1U);
     ASSERT_FLOAT_NEAR(g_servo.vf_vq_cmd, 0.0f, 1e-6f);
     ASSERT_FLOAT_NEAR(g_servo.static_vd_cmd, 0.0f, 1e-6f);
 
@@ -550,20 +552,61 @@ static void test_app_curr_lock_fault_clears_state_and_scope_tracks_fresh_current
 
 static void test_app_break_preempts_try_enable_moe_preserves_fault(void)
 {
+    /* 场景 1：Break 抢占发生在进入 BASEPRI 后、进入 PRIMASK 置 MOE 前，必须零次置位 MOE */
     MockBsp_Reset();
     g_mock_bsp.auto_adc_on_tick = true;
     Servo_App_Init();
     ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE);
 
-    /* 模拟 BASEPRI 放行优先级 0 TIM1 Break：TryEnableMoe 返回瞬间被 Break 抢占，严禁把 FAULT 覆写回 RUNNING */
-    g_mock_bsp.inject_break_on_try_enable_moe = true;
+    g_mock_bsp.inject_break_on_enter_critical = true;
     g_servo.pwm_enable_cmd = 1U;
     Servo_App_Poll();
 
     ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
     ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_OCP_HW);
-    ASSERT_TRUE((g_servo.fault_mask & SERVO_FAULT_OCP_HW) != 0U);
+    ASSERT_TRUE(g_servo.fault_mask == SERVO_FAULT_OCP_HW);
+    ASSERT_TRUE(g_mock_bsp.request_moe_cnt == 0U);
+    ASSERT_TRUE(!g_mock_bsp.moe_ever_enabled);
     ASSERT_TRUE(!g_mock_bsp.moe_enabled);
+    ASSERT_TRUE(g_mock_bsp.critical_enter_cnt == g_mock_bsp.critical_exit_cnt);
+    ASSERT_TRUE(g_mock_bsp.fault_critical_enter_cnt == g_mock_bsp.fault_critical_exit_cnt);
+
+    /* 场景 2：RequestMoe 须在 PRIMASK 内执行；WaitMoeReady 期间被 Break 抢占，绝不覆写 FAULT 且不混入 INIT_FAIL */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE);
+
+    g_mock_bsp.inject_break_on_wait_moe_ready = true;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+
+    ASSERT_TRUE(g_mock_bsp.request_moe_cnt == 1U);
+    ASSERT_TRUE(g_mock_bsp.request_moe_under_primask);
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_OCP_HW);
+    ASSERT_TRUE(g_servo.fault_mask == SERVO_FAULT_OCP_HW);
+    ASSERT_TRUE(!g_mock_bsp.moe_enabled);
+    ASSERT_TRUE(g_mock_bsp.critical_enter_cnt == g_mock_bsp.critical_exit_cnt);
+    ASSERT_TRUE(g_mock_bsp.fault_critical_enter_cnt == g_mock_bsp.fault_critical_exit_cnt);
+
+    /* 场景 3：RequestMoe 在 PRIMASK 内预检或写后即时复检命中 BIF/COMP 返回 TRIPPED，须跳过 WaitMoeReady 并立即锁存 OCP_HW */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE);
+
+    g_mock_bsp.moe_status = BSP_MOE_TRIPPED;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+
+    ASSERT_TRUE(g_mock_bsp.request_moe_cnt == 1U);
+    ASSERT_TRUE(g_mock_bsp.request_moe_under_primask);
+    ASSERT_TRUE(g_mock_bsp.wait_moe_ready_cnt == 0U);
+    ASSERT_TRUE(!g_mock_bsp.moe_enabled);
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_OCP_HW);
+    ASSERT_TRUE(g_servo.fault_mask == SERVO_FAULT_OCP_HW);
     ASSERT_TRUE(g_mock_bsp.critical_enter_cnt == g_mock_bsp.critical_exit_cnt);
     ASSERT_TRUE(g_mock_bsp.fault_critical_enter_cnt == g_mock_bsp.fault_critical_exit_cnt);
 }
@@ -658,6 +701,298 @@ static void test_app_curr_lock_deadtime_comp_duty_shift_and_clamp(void)
     ASSERT_FLOAT_NEAR(g_mock_bsp.last_duty[0], base_du, 1e-5f);
 }
 
+static void test_app_fra_sweep_lifecycle_and_safe_export_gate(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_LOCK;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+
+    /* 1. 触发 fra_cmd = 1 启动 14 频点全自动扫频（设纯比例 Kp=1, Ki=0，便于验证完成末拍立即归零） */
+    g_servo.curr_kp_cmd = 1.0f;
+    g_servo.curr_ki_cmd = 0.0f;
+    g_servo.fra_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.fra_cmd == 0U);
+
+    /* 驱动 20 kHz 快环直至全部 14 频点扫频完成（精确 16791 拍），同时核查完成当拍 vd_req 立即归零 */
+    uint32_t guard = 0U;
+    bool saw_done_tick_zero = false;
+    while ((g_servo.fra_state != 2U) && (guard < 25000U))
+    {
+        Servo_App_OnAdcIrq();
+        guard++;
+        if (guard == 16791U)
+        {
+            saw_done_tick_zero = (fabsf(g_servo.vd_req) < 1e-6f);
+        }
+        if ((guard % 200U) == 0U)
+        {
+            MockBsp_AdvanceMs(1U);
+            Servo_App_Poll();
+        }
+    }
+    MockBsp_AdvanceMs(1U);
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.fra_state == 2U);
+    ASSERT_TRUE(g_servo.fra_progress == 14U);
+    ASSERT_TRUE(saw_done_tick_zero);
+    ASSERT_FLOAT_NEAR(g_servo.id_ref_cmd, 0.0f, 0.0f);
+
+    /* 同步录满 256 帧 Scope，用于验证 FRA 导出期间对 scope_cmd=2 的反向互斥 */
+    g_servo.scope_cmd = 1U;
+    Servo_App_Poll();
+    for (uint32_t k = 0U; k < BOARD_SCOPE_FRAMES; k++)
+    {
+        Servo_App_OnAdcIrq();
+    }
+    MockBsp_AdvanceMs(1U);
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.scope_state == SCOPE_FULL);
+
+    /* 2. MOE=1 开波态严禁导出 FRA CSV */
+    g_servo.fra_cmd = 2U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.fra_export_ok == 0U);
+    ASSERT_TRUE(g_mock_bsp.uart_lines == 0U);
+
+    /* 3. 安全封波回 IDLE 后启动 FRA 导出；导出中途发 scope_cmd=2 必须被拒绝且不交错 CSV */
+    g_servo.pwm_enable_cmd = 0U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE);
+    ASSERT_TRUE(!g_mock_bsp.moe_enabled);
+
+    g_servo.fra_cmd = 2U;
+    Servo_App_Poll(); /* 发 FRA 表头，进入 s_fra_exporting */
+    g_servo.scope_cmd = 2U;
+    Servo_App_Poll(); /* 反向互斥应拒绝录波导出 */
+    ASSERT_TRUE(g_servo.scope_export_ok == 0U);
+    ASSERT_TRUE(Servo_Scope_GetState() == SCOPE_FULL);
+
+    for (uint32_t i = 0U; i < 20U; i++)
+    {
+        Servo_App_Poll();
+    }
+    ASSERT_TRUE(g_servo.fra_export_ok == 1U);
+    ASSERT_TRUE(g_mock_bsp.uart_lines == 15U);
+    ASSERT_TRUE(strstr(g_mock_bsp.uart_buf, "freq_hz,samples,ref_sin,ref_cos,meas_sin,meas_cos") != NULL);
+    ASSERT_TRUE(strstr(g_mock_bsp.uart_buf, "seq,id_ref,id_meas") == NULL);
+}
+
+static void test_app_fra_aborts_on_adc_miss_and_timing_overrun(void)
+{
+    /* 场景 1：扫频中途发生 1 次 ADC 配对丢失，立即中止 FRA 并拒绝导出 */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_LOCK;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+
+    g_servo.fra_cmd = 1U;
+    Servo_App_Poll();
+    for (uint32_t i = 0U; i < 50U; i++)
+    {
+        Servo_App_OnAdcIrq();
+    }
+    g_mock_bsp.read_injected_ok = false;
+    Servo_App_OnAdcIrq();
+    g_mock_bsp.read_injected_ok = true;
+    MockBsp_AdvanceMs(1U);
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.adc_pair_miss_cnt == 1U);
+    ASSERT_TRUE(g_servo.fra_state == 0U); /* FOC_FRA_IDLE (aborted) */
+    ASSERT_FLOAT_NEAR(g_servo.id_ref_cmd, 0.0f, 0.0f);
+
+    g_servo.pwm_enable_cmd = 0U;
+    Servo_App_Poll();
+    g_servo.fra_cmd = 2U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.fra_export_ok == 0U);
+    ASSERT_TRUE(g_mock_bsp.uart_lines == 0U);
+
+    /* 场景 2：扫频中途发生 1 次快环耗时超时，立即中止 FRA 并拒绝导出 */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_LOCK;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+
+    g_servo.fra_cmd = 1U;
+    Servo_App_Poll();
+    for (uint32_t i = 0U; i < 50U; i++)
+    {
+        Servo_App_OnAdcIrq();
+    }
+    g_mock_bsp.timing_valid = false;
+    Servo_App_OnAdcIrq();
+    g_mock_bsp.timing_valid = true;
+    MockBsp_AdvanceMs(1U);
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.timing_overrun_cnt == 1U);
+    ASSERT_TRUE(g_servo.fra_state == 0U); /* FOC_FRA_IDLE (aborted) */
+    ASSERT_FLOAT_NEAR(g_servo.id_ref_cmd, 0.0f, 0.0f);
+
+    g_servo.pwm_enable_cmd = 0U;
+    Servo_App_Poll();
+    g_servo.fra_cmd = 2U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.fra_export_ok == 0U);
+    ASSERT_TRUE(g_mock_bsp.uart_lines == 0U);
+}
+
+static void test_app_fra_break_preempt_on_last_tick_cannot_export_done(void)
+{
+    /* 场景 1：末拍 FOC_Fra_Step 刚写入 DONE、进入 PRIMASK 交接前瞬间被 Break(优先级 0) 抢占，
+       Break 中止不得被 DONE 覆写，且后续严禁导出 FRA CSV */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_LOCK;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+
+    g_servo.fra_cmd = 1U;
+    Servo_App_Poll();
+
+    /* 推进 16790 拍到达 14 频点扫频的最后一拍之前，再武装 Break 抢占钩子执行第 16791 拍 */
+    for (uint32_t i = 0U; i < 16790U; i++)
+    {
+        Servo_App_OnAdcIrq();
+    }
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+    g_mock_bsp.inject_break_before_fault_critical = true;
+    Servo_App_OnAdcIrq();
+
+    MockBsp_AdvanceMs(1U);
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_OCP_HW);
+    ASSERT_TRUE(g_servo.fra_state == 0U); /* 必须保持 FOC_FRA_IDLE，不得被 DONE 覆写 */
+    ASSERT_TRUE(g_servo.fra_progress == 0U);
+
+    g_mock_bsp.moe_enabled = false;
+    g_servo.fra_cmd = 2U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.fra_export_ok == 0U);
+    ASSERT_TRUE(g_mock_bsp.uart_lines == 0U);
+
+    /* 场景 2：扫频已正常 DONE 后发生 Break 硬件过流故障，同样必须作废结果并拒绝导出 */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_LOCK;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
+
+    g_servo.fra_cmd = 1U;
+    Servo_App_Poll();
+    for (uint32_t i = 0U; i < 16791U; i++)
+    {
+        Servo_App_OnAdcIrq();
+    }
+    MockBsp_AdvanceMs(1U);
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.fra_state == 2U); /* 正常 DONE */
+
+    Servo_App_OnBreakIrq();
+    MockBsp_AdvanceMs(1U);
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_TRUE(g_servo.fra_state == 0U); /* 故障作废为 IDLE */
+
+    g_mock_bsp.moe_enabled = false;
+    g_servo.fra_cmd = 2U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.fra_export_ok == 0U);
+    ASSERT_TRUE(g_mock_bsp.uart_lines == 0U);
+
+    /* 场景 3：FRA 正常完成后开始分片导出，发送表头和首行后中途注入 Break 故障，
+       必须立即中止续传、不得发满剩余行，且 fra_export_ok 必须为 0 */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_LOCK;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
+
+    g_servo.fra_cmd = 1U;
+    Servo_App_Poll();
+    for (uint32_t i = 0U; i < 16791U; i++)
+    {
+        Servo_App_OnAdcIrq();
+    }
+    g_servo.pwm_enable_cmd = 0U;
+    MockBsp_AdvanceMs(1U);
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE);
+    ASSERT_TRUE(g_servo.fra_state == 2U);
+
+    g_servo.fra_cmd = 2U;
+    Servo_App_Poll(); /* 发送表头 + 第 1 行 */
+    ASSERT_TRUE(g_mock_bsp.uart_lines == 2U);
+
+    Servo_App_OnBreakIrq();
+    MockBsp_AdvanceMs(1U);
+    for (uint32_t i = 0U; i < 20U; i++)
+    {
+        Servo_App_Poll();
+    }
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_TRUE(g_servo.fra_state == 0U);
+    ASSERT_TRUE(g_servo.fra_export_ok == 0U);
+    ASSERT_TRUE(g_mock_bsp.uart_lines == 2U); /* 故障后绝不继续发剩余 13 行 */
+
+    /* 场景 4：在最后一行（第 15 行）BSP_Uart_WriteBlocking 阻塞发送内部注入 Break 故障，
+       发送返回后必须原子复核并置 fra_export_ok == 0，绝不得报告导出成功 */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_LOCK;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
+
+    g_servo.fra_cmd = 1U;
+    Servo_App_Poll();
+    for (uint32_t i = 0U; i < 16791U; i++)
+    {
+        Servo_App_OnAdcIrq();
+    }
+    g_servo.pwm_enable_cmd = 0U;
+    MockBsp_AdvanceMs(1U);
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE);
+    ASSERT_TRUE(g_servo.fra_state == 2U);
+
+    g_mock_bsp.inject_break_on_uart_line = 15U;
+    g_servo.fra_cmd = 2U;
+    for (uint32_t i = 0U; i < 20U; i++)
+    {
+        Servo_App_Poll();
+    }
+    MockBsp_AdvanceMs(1U);
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_OCP_HW);
+    ASSERT_TRUE(g_servo.fra_state == 0U);
+    ASSERT_TRUE(g_servo.fra_export_ok == 0U);
+    ASSERT_TRUE(g_mock_bsp.uart_lines == 15U);
+}
+
 int main(void)
 {
     RUN_TEST(test_board_cfg_static_invariants);
@@ -678,6 +1013,9 @@ int main(void)
     RUN_TEST(test_app_break_preempts_try_enable_moe_preserves_fault);
     RUN_TEST(test_app_stack_watermark_telemetry_monotonic);
     RUN_TEST(test_app_curr_lock_deadtime_comp_duty_shift_and_clamp);
+    RUN_TEST(test_app_fra_sweep_lifecycle_and_safe_export_gate);
+    RUN_TEST(test_app_fra_aborts_on_adc_miss_and_timing_overrun);
+    RUN_TEST(test_app_fra_break_preempt_on_last_tick_cannot_export_done);
 
     TEST_SUMMARY();
 }

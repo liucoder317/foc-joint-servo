@@ -4,6 +4,7 @@
 #include "foc_pi.h"
 #include "foc_encoder.h"
 #include "foc_speed_pi.h"
+#include "foc_fra.h"
 #include "servo_openloop.h"
 
 #include <float.h>
@@ -979,6 +980,58 @@ static void test_svpwm_deadtime_comp_polarity_ramp_and_guards(void)
     ASSERT_FLOAT_NEAR(d_clamp.dv, 0.0f, 1e-6f);
 }
 
+static void test_fra_pure_delay_and_invalid_guards(void)
+{
+    FocFra_t fra;
+    const float freqs[2] = {500.0f, 1000.0f};
+
+    /* 1. 非法参数拦截 */
+    ASSERT_TRUE(!FOC_Fra_Start(NULL, 20000.0f, 0.6f, 0.35f, freqs, 2U, 0.01f, 0.02f));
+    ASSERT_TRUE(!FOC_Fra_Start(&fra, 20000.0f, 0.6f, 0.0f, freqs, 2U, 0.01f, 0.02f));
+    ASSERT_TRUE(!FOC_Fra_Start(&fra, 20000.0f, 0.6f, 0.35f, freqs, 0U, 0.01f, 0.02f));
+    const float bad_f[1] = {10000.0f}; /* 超 0.45 * fs 奈奎斯特安全上限 */
+    ASSERT_TRUE(!FOC_Fra_Start(&fra, 20000.0f, 0.6f, 0.35f, bad_f, 1U, 0.01f, 0.02f));
+    /* 超大预热/测量时间导致拍数超单精度整数上限 (2^24) / uint32_t 溢出：必须被拦截 */
+    ASSERT_TRUE(!FOC_Fra_Start(&fra, 20000.0f, 0.6f, 0.35f, freqs, 2U, 0.01f, 1000000.0f));
+    ASSERT_TRUE(!FOC_Fra_Start(&fra, 20000.0f, 0.6f, 0.35f, freqs, 2U, 1000000.0f, 0.02f));
+
+    /* 2. 精确 1 拍纯延迟对象 y[k] = 0.8 * r[k-1] + 0.12（带直流偏置）：验证直流自动抵消、幅值=0.8、相位=-9°/-18° */
+    ASSERT_TRUE(FOC_Fra_Start(&fra, 20000.0f, 0.60f, 0.35f, freqs, 2U, 0.010f, 0.020f));
+    ASSERT_TRUE(fra.state == FOC_FRA_RUNNING);
+
+    float prev_ref = 0.60f;
+    uint32_t guard = 0U;
+    while ((fra.state == FOC_FRA_RUNNING) && (guard < 5000U))
+    {
+        float ref_now = 0.0f;
+        float meas_now = (0.8f * prev_ref) + 0.12f;
+        ASSERT_TRUE(FOC_Fra_Step(&fra, meas_now, &ref_now));
+        prev_ref = ref_now;
+        guard++;
+    }
+    ASSERT_TRUE(fra.state == FOC_FRA_DONE);
+
+    const float expected_phase_deg[2] = {-9.0f, -18.0f};
+    for (uint8_t i = 0U; i < 2U; i++)
+    {
+        const FocFraPoint_t *pt = &fra.results[i];
+        const float r_mag = sqrtf((pt->ref_sin_sum * pt->ref_sin_sum) + (pt->ref_cos_sum * pt->ref_cos_sum));
+        const float y_mag = sqrtf((pt->meas_sin_sum * pt->meas_sin_sum) + (pt->meas_cos_sum * pt->meas_cos_sum));
+        const float mag_ratio = y_mag / r_mag;
+        const float r_ph = atan2f(pt->ref_cos_sum, pt->ref_sin_sum);
+        const float y_ph = atan2f(pt->meas_cos_sum, pt->meas_sin_sum);
+        const float phase_deg = (y_ph - r_ph) * (180.0f / TEST_PI);
+
+        ASSERT_FLOAT_NEAR(mag_ratio, 0.8f, 2e-3f);
+        ASSERT_FLOAT_NEAR(phase_deg, expected_phase_deg[i], 0.25f);
+    }
+
+    /* 3. 完成后再步进返回 false 且输出安全 0 A */
+    float after_ref = 1.0f;
+    ASSERT_TRUE(!FOC_Fra_Step(&fra, 0.0f, &after_ref));
+    ASSERT_FLOAT_NEAR(after_ref, 0.0f, 0.0f);
+}
+
 int main(int argc, char **argv)
 {
     RUN_TEST(test_clarke_known_points);
@@ -998,6 +1051,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_pi_invalid_inputs_preserve_state);
     RUN_TEST(test_svpwm_max_voltage_and_pi_chain);
     RUN_TEST(test_svpwm_deadtime_comp_polarity_ramp_and_guards);
+    RUN_TEST(test_fra_pure_delay_and_invalid_guards);
     RUN_TEST(test_encoder_wraparound_dir_and_zero_align);
     RUN_TEST(test_encoder_speed_m_method_and_lpf);
     RUN_TEST(test_encoder_invalid_inputs_preserve_state);

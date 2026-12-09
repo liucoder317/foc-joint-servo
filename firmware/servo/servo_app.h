@@ -72,6 +72,12 @@ typedef struct
     volatile uint32_t stack_size_bytes;     /* 主栈总容量 (B)，默认 2048 B */
     volatile uint32_t stack_peak_bytes;     /* 运行期历史峰值已用栈深 (B) */
     volatile float stack_peak_pct;          /* 历史峰值栈占用率 (%)，验收红线 < 60% */
+
+    /* 电流环片内正交锁相扫频 FRA 指令与遥测（1=启动 50~2000 Hz 扫频，2=安全封波态导出 CSV） */
+    volatile uint8_t fra_cmd;               /* Live Watch：1=启动自动扫频，2=导出 FRA CSV（执行后清 0） */
+    volatile uint8_t fra_state;             /* 扫频状态镜像：0=IDLE，1=RUNNING，2=DONE */
+    volatile uint8_t fra_progress;          /* 已完成频点数（0..14） */
+    volatile uint8_t fra_export_ok;         /* 最近一次 FRA CSV 导出结果（1=成功，0=失败/未导出） */
 } ServoTelemetry_t;
 
 extern ServoTelemetry_t g_servo;

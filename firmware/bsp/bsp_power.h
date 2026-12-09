@@ -32,10 +32,13 @@ typedef enum
     BSP_WAIT_UEV_TIMEOUT
 } BspWaitUevStatus_t;
 
-/* 功率级 PWM 控制（SetDuty 接收 0.0f~1.0f；Prepare 在 MOE=0 下使能 6 路通道，TryEnableMoe 在临界区内单次置 MOE） */
+/* 功率级 PWM 控制（SetDuty 接收 0.0f~1.0f；Prepare 在 MOE=0 下使能 6 路通道；
+ * RequestMoe 须在极短 PRIMASK 原子区内调用（零循环，复核 BIF/COMP 后单次置 MOE）；
+ * WaitMoeReady 在常规 BASEPRI 临界区调用（放行优先级 0 Break，有限次同步回读 MOE） */
 void BSP_Power_SetDuty(float du, float dv, float dw);
 void BSP_Power_PreparePwm(void);
-BspEnableMoeStatus_t BSP_Power_TryEnableMoe(void);
+BspEnableMoeStatus_t BSP_Power_RequestMoe(void);
+BspEnableMoeStatus_t BSP_Power_WaitMoeReady(void);
 void BSP_Power_EmergencyDisablePwm(void);
 
 /* 一次读出 4 路注入采样（先核验并清除 ADC1 JEOS）：i_raw[0..2]=U/V/W，vbus_raw=母线 */

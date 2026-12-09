@@ -1562,6 +1562,11 @@
               <FileType>1</FileType>
               <FilePath>..\foc\foc_pi.c</FilePath>
             </File>
+            <File>
+              <FileName>foc_fra.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\foc\foc_fra.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

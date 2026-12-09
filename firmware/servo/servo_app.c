@@ -1,17 +1,30 @@
 #include "servo_app.h"
 #include "board_cfg.h"
 #include "bsp_power.h"
+#include "bsp_uart.h"
+#include "foc_fra.h"
+#include "foc_pi.h"
 #include "foc_svpwm.h"
 #include "foc_transform.h"
 #include "servo_fault.h"
 #include "servo_openloop.h"
 #include "servo_scope.h"
-#include "foc_pi.h"
 
 #include <math.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
 
 #define SERVO_VBUS_LPF_ALPHA (0.1f)
+#define SERVO_FRA_UART_TIMEOUT_MS (20U)
+#define SERVO_FRA_LINE_BUF_SIZE (128U)
+#define SERVO_FRA_NUM_POINTS (14U)
+
+/* 14 个对数分布扫频点（50~2000 Hz，在 20 kHz 采样下均具备精确整周期采样拍数，零频谱泄漏） */
+static const float k_fra_freqs_hz[SERVO_FRA_NUM_POINTS] = {
+    50.0f, 80.0f, 100.0f, 160.0f, 200.0f, 250.0f, 400.0f,
+    500.0f, 625.0f, 800.0f, 1000.0f, 1250.0f, 1600.0f, 2000.0f
+};
 
 ServoTelemetry_t g_servo;
 
@@ -28,6 +41,11 @@ static FocPi_t s_pi_q;                  /* q 轴电流环 PI（内部含 q 轴�
 static uint8_t s_prev_drive_mode;       /* 上一拍的驱动模式，用于检测模式切换 */
 static volatile bool s_step_active;     /* 阶跃状态：true 表示正在倒计时等待第 32 帧打阶跃 */
 static volatile uint32_t s_step_frames; /* 阶跃状态：已录前导稳态帧计数（到 32 帧触发阶跃） */
+static FocFra_t s_fra;                  /* 片内正交锁相扫频器（静态分配，不占主栈） */
+static volatile bool s_fra_active;      /* true 表示允许 20 kHz ISR 步进 s_fra（与主循环准备阶段解耦） */
+static bool s_fra_exporting;            /* true 表示正在安全封波态分片导出 FRA CSV */
+static uint8_t s_fra_export_idx;        /* 当前待导出的 FRA 频点索引 */
+static char s_fra_line_buf[SERVO_FRA_LINE_BUF_SIZE]; /* 静态行缓冲，避免主栈占用 */
 
 static void sync_fault_telemetry(void)
 {
@@ -105,6 +123,13 @@ static void clear_voltage_cmds(void)
     g_servo.step_trigger_cmd = 0U; /* 清阶跃触发命令 */
     s_step_active = false;         /* 清阶跃状态：停止倒计时 */
     s_step_frames = 0U;            /* 清阶跃状态：前导帧计数归零 */
+    if (s_fra_active || Servo_Fault_HasAny())
+    {
+        /* 运行中或任意故障态均强制中止并作废扫频结果；仅正常无故障停机时保留 DONE 结果供导出 */
+        s_fra_active = false;
+        FOC_Fra_Abort(&s_fra);
+        g_servo.fra_export_ok = 0U;
+    }
 }
 
 static bool precheck_adc_and_vbus(void)
@@ -169,7 +194,7 @@ static void stop_pwm_safe(void)
 static bool try_enable_pwm_stage(void)
 {
     if (Servo_Fault_HasAny() || !s_calib_done || (g_servo.pwm_enable_cmd == 0U) ||
-        (Servo_Scope_GetState() == SCOPE_EXPORTING))
+        (Servo_Scope_GetState() == SCOPE_EXPORTING) || s_fra_exporting)
     {
         return false;
     }
@@ -195,24 +220,51 @@ static bool try_enable_pwm_stage(void)
     BSP_Power_PreparePwm();
 
     bool enabled = false;
-    /* 外层用 BASEPRI 屏蔽快环(优先级 >= 1)，TryEnableMoe 轮询期间全程放行优先级 0 TIM1 Break */
+    bool cancelled = false;
+    BspEnableMoeStatus_t moe_st = BSP_MOE_TRIPPED;
+
+    /* 外层用 BASEPRI 屏蔽快环(优先级 >= 1)，仅写 MOE 瞬间与终检提交用极短 PRIMASK（零循环，消除 Break 抢占误开波窗口） */
     uint32_t basepri = BSP_Power_EnterCritical();
+    uint32_t primask = BSP_Power_EnterFaultCritical();
     if (Servo_Fault_HasAny())
     {
-        stop_pwm_safe();
+        BSP_Power_EmergencyDisablePwm();
+        clear_voltage_cmds();
+        g_servo.state = SERVO_STATE_FAULT;
+        cancelled = true;
     }
     else if (g_servo.pwm_enable_cmd == 0U)
     {
-        stop_pwm_safe();
+        BSP_Power_EmergencyDisablePwm();
+        clear_voltage_cmds();
+        cancelled = true;
     }
     else
     {
         clear_voltage_cmds();
-        BspEnableMoeStatus_t moe_st = BSP_Power_TryEnableMoe();
+        moe_st = BSP_Power_RequestMoe();
+    }
+    BSP_Power_ExitFaultCritical(primask);
+
+    if (cancelled)
+    {
+        if (!Servo_Fault_HasAny())
+        {
+            stop_pwm_safe();
+        }
+    }
+    else
+    {
         if (moe_st == BSP_MOE_OK)
         {
-            /* 极短全中断终检提交：防止 TryEnableMoe 返回瞬间被 Break 抢占后把 FAULT 覆写回 RUNNING */
-            uint32_t primask = BSP_Power_EnterFaultCritical();
+            /* 轮询 MOE 回读期间放行优先级 0 TIM1 Break；一旦 Break 抢占清 MOE，WaitMoeReady 绝不二次置位 */
+            moe_st = BSP_Power_WaitMoeReady();
+        }
+
+        if (moe_st == BSP_MOE_OK)
+        {
+            /* 第 2 段极短 PRIMASK 终检提交：防止 WaitMoeReady 返回瞬间被 Break 抢占后把 FAULT 覆写回 RUNNING */
+            primask = BSP_Power_EnterFaultCritical();
             if (Servo_Fault_HasAny())
             {
                 BSP_Power_EmergencyDisablePwm();
@@ -221,6 +273,7 @@ static bool try_enable_pwm_stage(void)
             }
             else
             {
+                s_prev_drive_mode = g_servo.drive_mode;
                 g_servo.state = SERVO_STATE_RUNNING;
                 enabled = true;
             }
@@ -230,9 +283,15 @@ static bool try_enable_pwm_stage(void)
         {
             Servo_Fault_Latch(SERVO_FAULT_OCP_HW);
         }
-        else
+        else if (!Servo_Fault_HasAny())
         {
             Servo_Fault_Latch(SERVO_FAULT_INIT_FAIL);
+        }
+        else
+        {
+            BSP_Power_EmergencyDisablePwm();
+            clear_voltage_cmds();
+            g_servo.state = SERVO_STATE_FAULT;
         }
     }
     sync_fault_telemetry();
@@ -281,6 +340,14 @@ void Servo_App_Init(void)
     g_servo.stack_size_bytes = 0U;
     g_servo.stack_peak_bytes = 0U;
     g_servo.stack_peak_pct = 0.0f;
+    g_servo.fra_cmd = 0U;
+    g_servo.fra_state = (uint8_t)FOC_FRA_IDLE;
+    g_servo.fra_progress = 0U;
+    g_servo.fra_export_ok = 0U;
+    FOC_Fra_Init(&s_fra);
+    s_fra_active = false;
+    s_fra_exporting = false;
+    s_fra_export_idx = 0U;
 
     g_servo.curr_kp_cmd = BOARD_CURR_KP_DEFAULT;
     g_servo.curr_ki_cmd = BOARD_CURR_KI_DEFAULT;
@@ -406,6 +473,15 @@ void Servo_App_OnAdcIrq(void)
     if (!BSP_Power_ReadInjectedRaw(raw, &vbus_raw))
     {
         g_servo.adc_pair_miss_cnt++;
+        if (s_fra_active)
+        {
+            /* 扫频期间任何一次 ADC 配对丢失都会偏移激励实际频率，立即中止并拒绝导出 */
+            FOC_Fra_Abort(&s_fra);
+            BSP_Power_MemoryBarrier();
+            s_fra_active = false;
+            g_servo.id_ref_cmd = 0.0f;
+            g_servo.iq_ref_cmd = 0.0f;
+        }
         BSP_Power_SetDebugPin(false);
         return;
     }
@@ -435,6 +511,7 @@ void Servo_App_OnAdcIrq(void)
 
     uint32_t timing_ticks = 0U;
     bool timing_valid = false;
+    bool fra_ran_this_tick = false;
     float id_ref_used = 0.0f;
 
     if (Servo_Fault_HasAny())
@@ -453,6 +530,11 @@ void Servo_App_OnAdcIrq(void)
             g_servo.iq_ref_cmd = 0.0f;
             s_step_active = false;
             s_step_frames = 0U;
+            if (s_fra_active)
+            {
+                s_fra_active = false;
+                FOC_Fra_Abort(&s_fra);
+            }
             g_servo.vd_req = 0.0f;
             g_servo.vd_eff = 0.0f;
             g_servo.pi_sat = 0U;
@@ -488,9 +570,41 @@ void Servo_App_OnAdcIrq(void)
             /* 2. 三相电流 -> 静止系实测电流（measured，锁轴 theta_e = 0） */
             FocDQ_t i_measured = {i_ab_now.alpha, i_ab_now.beta};
 
+            /* 2.5 片内正交锁相扫频步进（仅在 fra_cmd=1 触发后运行，结束当拍即归零电流指令） */
+            bool fra_step_on = false;
+            float fra_id_ref = 0.0f;
+            if (s_fra_active)
+            {
+                fra_ran_this_tick = true;
+                fra_step_on = FOC_Fra_Step(&s_fra, i_measured.d, &fra_id_ref);
+                if (!fra_step_on || (s_fra.state == FOC_FRA_DONE) ||
+                    !s_fra_active || Servo_Fault_HasAny())
+                {
+                    /* 短 PRIMASK 原子交接：防止 Break(优先级 0)在 FOC_Fra_Step 中途 Abort 后被末拍 DONE 覆写 */
+                    uint32_t primask = BSP_Power_EnterFaultCritical();
+                    if (!s_fra_active || Servo_Fault_HasAny())
+                    {
+                        s_fra_active = false;
+                        FOC_Fra_Abort(&s_fra);
+                    }
+                    else
+                    {
+                        /* 先落盘全部频点相关结果，再向主循环关闭运行标志 */
+                        BSP_Power_MemoryBarrier();
+                        s_fra_active = false;
+                    }
+                    fra_step_on = false;
+                    g_servo.id_ref_cmd = 0.0f;
+                    g_servo.iq_ref_cmd = 0.0f;
+                    BSP_Power_ExitFaultCritical(primask);
+                }
+            }
+
             /* 3. 电流指令矢量限幅 <= BOARD_I_CMD_MAX_A (2.2 A)：平方比较，仅超限时调用单指令 sqrtf */
-            float id_ref = isfinite(g_servo.id_ref_cmd) ? g_servo.id_ref_cmd : 0.0f;
-            float iq_ref = isfinite(g_servo.iq_ref_cmd) ? g_servo.iq_ref_cmd : 0.0f;
+            float id_ref_in = fra_step_on ? fra_id_ref : g_servo.id_ref_cmd;
+            float iq_ref_in = fra_step_on ? 0.0f : g_servo.iq_ref_cmd;
+            float id_ref = isfinite(id_ref_in) ? id_ref_in : 0.0f;
+            float iq_ref = isfinite(iq_ref_in) ? iq_ref_in : 0.0f;
             const float i_max_sq = BOARD_I_CMD_MAX_A * BOARD_I_CMD_MAX_A;
             const float i_sq = (id_ref * id_ref) + (iq_ref * iq_ref);
             if (!isfinite(i_sq))
@@ -612,6 +726,15 @@ void Servo_App_OnAdcIrq(void)
             else
             {
                 g_servo.timing_overrun_cnt++;
+                if (s_fra_active || fra_ran_this_tick)
+                {
+                    /* 扫频期间一旦发生快环超时，激励相位/采样时序失效，立即中止扫频 */
+                    FOC_Fra_Abort(&s_fra);
+                    BSP_Power_MemoryBarrier();
+                    s_fra_active = false;
+                    g_servo.id_ref_cmd = 0.0f;
+                    g_servo.iq_ref_cmd = 0.0f;
+                }
             }
 
             g_servo.duty[0] = d.du;
@@ -711,6 +834,8 @@ static void servo_step_1ms(void)
     g_servo.scope_state = sc_st;
     g_servo.scope_count = sc_cnt;
     g_servo.timing_max_us = ((float)g_servo.timing_ticks_max * 1000000.0f) / BOARD_TIM1_CLK_HZ;
+    g_servo.fra_state = (uint8_t)s_fra.state;
+    g_servo.fra_progress = s_fra.cur_idx;
     update_stack_watermark();
     if (Servo_Fault_HasAny())
     {
@@ -719,6 +844,104 @@ static void servo_step_1ms(void)
         clear_voltage_cmds();
         BSP_Power_ExitCritical(basepri);
     }
+}
+
+static bool start_fra_export(void)
+{
+    /* 安全硬门禁：仅在无故障、扫频完成、未运行且 MOE = 0 封波安全态下允许启动导出 */
+    if (s_fra_active || (s_fra.state != FOC_FRA_DONE) || Servo_Fault_HasAny() ||
+        BSP_Power_IsMoeEnabled() || (Servo_Scope_GetState() == SCOPE_EXPORTING))
+    {
+        return false;
+    }
+
+    BSP_Power_MemoryBarrier();
+    static const char header[] = "freq_hz,samples,ref_sin,ref_cos,meas_sin,meas_cos\r\n";
+    if (!BSP_Uart_WriteBlocking((const uint8_t *)header,
+                                (uint32_t)(sizeof(header) - 1U),
+                                SERVO_FRA_UART_TIMEOUT_MS))
+    {
+        return false;
+    }
+    s_fra_export_idx = 0U;
+    s_fra_exporting = true;
+    return true;
+}
+
+static bool poll_fra_export(bool *out_finished)
+{
+    if (!s_fra_exporting)
+    {
+        if (out_finished != NULL)
+        {
+            *out_finished = false;
+        }
+        return false;
+    }
+
+    if (BSP_Power_IsMoeEnabled() || Servo_Fault_HasAny() ||
+        s_fra_active || (s_fra.state != FOC_FRA_DONE))
+    {
+        s_fra_exporting = false;
+        if (out_finished != NULL)
+        {
+            *out_finished = true;
+        }
+        return false;
+    }
+
+    if (s_fra_export_idx < s_fra.num_points)
+    {
+        const FocFraPoint_t *pt = &s_fra.results[s_fra_export_idx];
+        int n = snprintf(s_fra_line_buf,
+                         sizeof(s_fra_line_buf),
+                         "%.1f,%lu,%.6f,%.6f,%.6f,%.6f\r\n",
+                         (double)pt->freq_hz,
+                         (unsigned long)pt->sample_cnt,
+                         (double)pt->ref_sin_sum,
+                         (double)pt->ref_cos_sum,
+                         (double)pt->meas_sin_sum,
+                         (double)pt->meas_cos_sum);
+        if ((n <= 0) || ((size_t)n >= sizeof(s_fra_line_buf)) ||
+            !BSP_Uart_WriteBlocking((const uint8_t *)s_fra_line_buf,
+                                    (uint32_t)n,
+                                    SERVO_FRA_UART_TIMEOUT_MS))
+        {
+            s_fra_exporting = false;
+            if (out_finished != NULL)
+            {
+                *out_finished = true;
+            }
+            return false;
+        }
+        if (BSP_Power_IsMoeEnabled() || Servo_Fault_HasAny() ||
+            s_fra_active || (s_fra.state != FOC_FRA_DONE))
+        {
+            s_fra_exporting = false;
+            if (out_finished != NULL)
+            {
+                *out_finished = true;
+            }
+            return false;
+        }
+        s_fra_export_idx++;
+    }
+
+    if (s_fra_export_idx >= s_fra.num_points)
+    {
+        s_fra_exporting = false;
+        if (out_finished != NULL)
+        {
+            *out_finished = true;
+        }
+        return true;
+    }
+
+    if (out_finished != NULL)
+    {
+        *out_finished = false;
+    }
+    return true;
 }
 
 void Servo_App_Poll(void)
@@ -745,7 +968,7 @@ void Servo_App_Poll(void)
             stop_pwm_safe();
         }
         else if ((g_servo.state == SERVO_STATE_IDLE) && (g_servo.pwm_enable_cmd != 0U) &&
-                 (Servo_Scope_GetState() != SCOPE_EXPORTING))
+                 (Servo_Scope_GetState() != SCOPE_EXPORTING) && !s_fra_exporting)
         {
             (void)try_enable_pwm_stage();
         }
@@ -779,7 +1002,7 @@ void Servo_App_Poll(void)
         }
         else if (scmd == 2U)
         {
-            if (!Servo_Scope_StartExport())
+            if (s_fra_exporting || !Servo_Scope_StartExport())
             {
                 g_servo.scope_export_ok = 0U;
             }
@@ -794,6 +1017,71 @@ void Servo_App_Poll(void)
         if (done)
         {
             g_servo.scope_export_ok = ok ? 1U : 0U;
+        }
+    }
+
+    /* 响应 Live Watch 扫频命令：1=在主循环预计算并启动 50~2000 Hz 扫频，2=安全态导出 FRA CSV */
+    uint8_t fcmd = g_servo.fra_cmd;
+    if (fcmd != 0U)
+    {
+        g_servo.fra_cmd = 0U;
+        if (fcmd == 1U)
+        {
+            if (!s_fra_active && !s_fra_exporting && !Servo_Fault_HasAny() &&
+                (g_servo.state == SERVO_STATE_RUNNING) &&
+                (g_servo.drive_mode == (uint8_t)SERVO_MODE_CURR_LOCK))
+            {
+                /* 在临界区外预计算 14 频点正余弦步进，避免临界区内执行三角函数 */
+                if (FOC_Fra_Start(&s_fra,
+                                  BOARD_PWM_FREQ_HZ,
+                                  BOARD_FRA_BIAS_A,
+                                  BOARD_FRA_AMP_A,
+                                  k_fra_freqs_hz,
+                                  SERVO_FRA_NUM_POINTS,
+                                  BOARD_FRA_SETTLE_S,
+                                  BOARD_FRA_MEAS_S))
+                {
+                    uint32_t basepri = BSP_Power_EnterCritical();
+                    if (!Servo_Fault_HasAny() &&
+                        (g_servo.state == SERVO_STATE_RUNNING) &&
+                        (g_servo.drive_mode == (uint8_t)SERVO_MODE_CURR_LOCK))
+                    {
+                        s_step_active = false;
+                        s_step_frames = 0U;
+                        g_servo.fra_export_ok = 0U;
+                        BSP_Power_MemoryBarrier();
+                        s_fra_active = true;
+                    }
+                    else
+                    {
+                        FOC_Fra_Abort(&s_fra);
+                    }
+                    BSP_Power_ExitCritical(basepri);
+                }
+            }
+        }
+        else if (fcmd == 2U)
+        {
+            if (!start_fra_export())
+            {
+                g_servo.fra_export_ok = 0U;
+            }
+        }
+    }
+
+    if (s_fra_exporting)
+    {
+        bool done = false;
+        bool ok = poll_fra_export(&done);
+        if (done)
+        {
+            /* 短 PRIMASK 原子提交：防止末行发送返回后到提交前瞬间发生 Break 仍把 fra_export_ok 置 1 */
+            uint32_t primask = BSP_Power_EnterFaultCritical();
+            bool valid_ok = ok && !Servo_Fault_HasAny() &&
+                            !BSP_Power_IsMoeEnabled() &&
+                            !s_fra_active && (s_fra.state == FOC_FRA_DONE);
+            g_servo.fra_export_ok = valid_ok ? 1U : 0U;
+            BSP_Power_ExitFaultCritical(primask);
         }
     }
 }

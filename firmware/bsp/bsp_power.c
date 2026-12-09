@@ -149,7 +149,7 @@ void BSP_Power_PreparePwm(void)
     (void)TIM1->CCER;
 }
 
-BspEnableMoeStatus_t BSP_Power_TryEnableMoe(void)
+BspEnableMoeStatus_t BSP_Power_RequestMoe(void)
 {
     if ((__HAL_TIM_GET_FLAG(&htim1, TIM_FLAG_BREAK) != RESET) ||
         (HAL_COMP_GetOutputLevel(&hcomp1) == COMP_OUTPUT_LEVEL_HIGH))
@@ -161,6 +161,19 @@ BspEnableMoeStatus_t BSP_Power_TryEnableMoe(void)
 
     TIM1->BDTR |= TIM_BDTR_MOE;
     __DSB();
+    /* 退出 PRIMASK 前即时复检 BIF/COMP：若极短异步 Break 恰好落在此窗口，不等进中断即当场拉低 MOE */
+    if ((__HAL_TIM_GET_FLAG(&htim1, TIM_FLAG_BREAK) != RESET) ||
+        (HAL_COMP_GetOutputLevel(&hcomp1) == COMP_OUTPUT_LEVEL_HIGH))
+    {
+        TIM1->BDTR &= ~TIM_BDTR_MOE;
+        __DSB();
+        return BSP_MOE_TRIPPED;
+    }
+    return BSP_MOE_OK;
+}
+
+BspEnableMoeStatus_t BSP_Power_WaitMoeReady(void)
+{
     /* 170 MHz 下 APB2 写缓冲与 TIM1 BDTR 同步域存在若干拍延迟，有限次同步回读且联合复核 BIF/COMP */
     for (uint32_t retry = 0U; retry < 16U; retry++)
     {

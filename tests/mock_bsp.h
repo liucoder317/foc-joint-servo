@@ -33,7 +33,8 @@ typedef struct
 
     uint32_t emergency_disable_cnt;
     uint32_t prepare_pwm_cnt;
-    uint32_t try_enable_moe_cnt;
+    uint32_t request_moe_cnt;
+    uint32_t wait_moe_ready_cnt;
     uint32_t wait_uev_cnt;
     uint32_t set_duty_cnt;
     uint32_t disable_break_it_cnt;
@@ -43,7 +44,13 @@ typedef struct
     uint32_t critical_exit_cnt;
     uint32_t fault_critical_enter_cnt;
     uint32_t fault_critical_exit_cnt;
-    bool inject_break_on_try_enable_moe;
+    uint32_t primask_depth;
+    bool request_moe_under_primask;
+    bool moe_ever_enabled;
+    bool inject_break_on_enter_critical;
+    bool inject_break_on_wait_moe_ready;
+    bool inject_break_before_fault_critical;
+    uint32_t inject_break_on_uart_line;
     uint32_t stack_size_bytes;
     uint32_t stack_used_peak_bytes;
 

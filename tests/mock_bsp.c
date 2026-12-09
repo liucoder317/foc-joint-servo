@@ -117,22 +117,33 @@ void BSP_Power_PreparePwm(void)
     g_mock_bsp.prepare_pwm_cnt++;
 }
 
-BspEnableMoeStatus_t BSP_Power_TryEnableMoe(void)
+BspEnableMoeStatus_t BSP_Power_RequestMoe(void)
 {
-    g_mock_bsp.try_enable_moe_cnt++;
-    if (g_mock_bsp.moe_status == BSP_MOE_OK)
-    {
-        g_mock_bsp.moe_enabled = true;
-    }
-    else
+    g_mock_bsp.request_moe_cnt++;
+    g_mock_bsp.request_moe_under_primask = (g_mock_bsp.primask_depth > 0U);
+    if (g_mock_bsp.moe_status == BSP_MOE_TRIPPED)
     {
         g_mock_bsp.moe_enabled = false;
+        return BSP_MOE_TRIPPED;
     }
-    if (g_mock_bsp.inject_break_on_try_enable_moe)
+    g_mock_bsp.moe_enabled = true;
+    g_mock_bsp.moe_ever_enabled = true;
+    return BSP_MOE_OK;
+}
+
+BspEnableMoeStatus_t BSP_Power_WaitMoeReady(void)
+{
+    g_mock_bsp.wait_moe_ready_cnt++;
+    if (g_mock_bsp.inject_break_on_wait_moe_ready)
     {
-        /* 模拟 BASEPRI 临界区放行优先级 0 Break：TryEnableMoe 返回瞬间被 Break 抢占 */
-        g_mock_bsp.inject_break_on_try_enable_moe = false;
+        /* 模拟 BASEPRI 临界区放行优先级 0 Break：WaitMoeReady 轮询期间被 Break 抢占并清 MOE */
+        g_mock_bsp.inject_break_on_wait_moe_ready = false;
         Servo_App_OnBreakIrq();
+        return BSP_MOE_TIMEOUT;
+    }
+    if (g_mock_bsp.moe_status != BSP_MOE_OK)
+    {
+        g_mock_bsp.moe_enabled = false;
     }
     return g_mock_bsp.moe_status;
 }
@@ -222,6 +233,12 @@ uint32_t BSP_Power_GetTickMs(void)
 uint32_t BSP_Power_EnterCritical(void)
 {
     g_mock_bsp.critical_enter_cnt++;
+    if (g_mock_bsp.inject_break_on_enter_critical)
+    {
+        /* 模拟进 BASEPRI 临界区后、进入 PRIMASK 置 MOE 之前瞬间被优先级 0 Break 抢占 */
+        g_mock_bsp.inject_break_on_enter_critical = false;
+        Servo_App_OnBreakIrq();
+    }
     return 0U;
 }
 
@@ -233,13 +250,24 @@ void BSP_Power_ExitCritical(uint32_t saved_basepri)
 
 uint32_t BSP_Power_EnterFaultCritical(void)
 {
+    if (g_mock_bsp.inject_break_before_fault_critical)
+    {
+        /* 模拟进入 PRIMASK 原子交接前的最后窗口被优先级 0 Break 抢占 */
+        g_mock_bsp.inject_break_before_fault_critical = false;
+        Servo_App_OnBreakIrq();
+    }
     g_mock_bsp.fault_critical_enter_cnt++;
+    g_mock_bsp.primask_depth++;
     return 0U;
 }
 
 void BSP_Power_ExitFaultCritical(uint32_t saved_primask)
 {
     (void)saved_primask;
+    if (g_mock_bsp.primask_depth > 0U)
+    {
+        g_mock_bsp.primask_depth--;
+    }
     g_mock_bsp.fault_critical_exit_cnt++;
 }
 
@@ -293,6 +321,13 @@ bool BSP_Uart_WriteBlocking(const uint8_t *data, uint32_t len, uint32_t timeout_
     if ((data == NULL) && (len > 0U))
     {
         return false;
+    }
+    if ((g_mock_bsp.inject_break_on_uart_line > 0U) &&
+        ((g_mock_bsp.uart_lines + 1U) == g_mock_bsp.inject_break_on_uart_line))
+    {
+        /* 模拟阻塞发送该行串口数据期间被优先级 0 Break 抢占 */
+        g_mock_bsp.inject_break_on_uart_line = 0U;
+        Servo_App_OnBreakIrq();
     }
     for (uint32_t i = 0U; i < len; i++)
     {

@@ -58,6 +58,12 @@
 #define BOARD_DEADTIME_V_MAX (0.50f)          /* 单相桥臂死区补偿电压硬上限 (V) */
 #define BOARD_DEADTIME_I_THRESH_A (0.08f)     /* 过零线性斜坡阈值 (A)，高于空载约 ±0.05 A 采样噪声 */
 
+/* 电流环片内扫频 FRA 参数（0.60 A ± 0.35 A = [0.25, 0.95] A 单极性小信号，避开过零死区非线性） */
+#define BOARD_FRA_BIAS_A (0.60f)
+#define BOARD_FRA_AMP_A (0.35f)
+#define BOARD_FRA_SETTLE_S (0.020f)           /* 每频点预热约 20 ms（自动对齐整周期） */
+#define BOARD_FRA_MEAS_S (0.040f)             /* 每频点积分约 40 ms（自动对齐整周期） */
+
 /* 中断抢占优先级分级（NVIC_PRIORITYGROUP_4，数值越小优先级越高） */
 #define BOARD_IRQ_PRIO_BREAK (0U) /* TIM1 硬件过流 Break：最高优先级，永不被 BASEPRI 常规临界区屏蔽 */
 #define BOARD_IRQ_PRIO_FAST (1U)  /* 20 kHz ADC 注入快环，同时作为 BASEPRI 常规临界区屏蔽门槛 */
