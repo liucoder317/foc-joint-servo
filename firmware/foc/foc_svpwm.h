@@ -27,4 +27,23 @@ FocDuty_t FOC_Svpwm(FocAlphaBeta_t v_ab, float vbus_v);
  */
 float FOC_Svpwm_MaxVoltage(float vbus_v, float d_max);
 
+/**
+ * @brief 三相逐相死区电压前馈占空比补偿（带过零线性斜坡防抖）
+ * @param duty        SVPWM 输出的基础占空比（0~1）
+ * @param ia          U 相实测电流 (A)
+ * @param ib          V 相实测电流 (A)
+ * @param ic          W 相实测电流 (A)
+ * @param v_leg_comp  单相桥臂死区等效补偿电压 (V)，通常 = 0.75 * V_dead_d；<= 0 时不补偿
+ * @param i_thresh_a  过零线性斜坡电流阈值 (A)，建议高于空载电流噪声（如 0.08 A）；0 时退化为符号函数
+ * @param vbus_v      本拍瞬时母线电压 (V)，异常或 < 1 V 时原样返回
+ * @return 叠加死区前馈并限幅到 [0, 1] 后的三相占空比
+ */
+FocDuty_t FOC_Svpwm_ApplyDeadtimeComp(FocDuty_t duty,
+                                      float ia,
+                                      float ib,
+                                      float ic,
+                                      float v_leg_comp,
+                                      float i_thresh_a,
+                                      float vbus_v);
+
 #endif /* FOC_SVPWM_H */

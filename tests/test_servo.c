@@ -595,6 +595,69 @@ static void test_app_stack_watermark_telemetry_monotonic(void)
     ASSERT_FLOAT_NEAR(g_servo.stack_peak_pct, 50.0f, 1e-3f);
 }
 
+static void test_app_curr_lock_deadtime_comp_duty_shift_and_clamp(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+    g_mock_bsp.auto_adc_on_tick = false;
+
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_LOCK;
+    g_servo.pwm_enable_cmd = 1U;
+    /* 用 auto_adc_on_tick=true 走完开波预检，再关掉手动逐拍步进 */
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+
+    /* 注入三相稳态电流：BOARD_I_SIGN = -1，raw 低于零偏 2048 表示正相电流 */
+    /* Ia ≈ +0.5 A, Ib ≈ -0.25 A, Ic ≈ -0.25 A（全部远高于 BOARD_DEADTIME_I_THRESH_A=0.08 A） */
+    const uint16_t delta_u = (uint16_t)(0.5f / BOARD_I_PER_LSB + 0.5f);
+    const uint16_t delta_vw = (uint16_t)(0.25f / BOARD_I_PER_LSB + 0.5f);
+    MockBsp_SetPhaseCurrentRaw((uint16_t)(2048U - delta_u),
+                               (uint16_t)(2048U + delta_vw),
+                               (uint16_t)(2048U + delta_vw));
+    MockBsp_SetVbusVolts(24.0f);
+
+    /* 令 Kp=Ki=0 消除 PI 输出，纯净检验死区前馈对占空比的影响 */
+    g_servo.curr_kp_cmd = 0.0f;
+    g_servo.curr_ki_cmd = 0.0f;
+    g_servo.id_ref_cmd = 0.0f;
+    g_servo.iq_ref_cmd = 0.0f;
+    g_servo.deadtime_v_cmd = 0.24f;
+    /* 即使实测电流存在非零噪声，指令电流为 0 时前馈输出须严格为 0（防零点负阻正反馈自激） */
+    Servo_App_OnAdcIrq();
+    ASSERT_FLOAT_NEAR(g_mock_bsp.last_duty[0], 0.5f, 1e-5f);
+    ASSERT_FLOAT_NEAR(g_mock_bsp.last_duty[1], 0.5f, 1e-5f);
+    ASSERT_FLOAT_NEAR(g_mock_bsp.last_duty[2], 0.5f, 1e-5f);
+
+    /* 设定指令电流 id_ref = +0.5 A（ia_ref=+0.5, ib_ref=ic_ref=-0.25，均高于 0.08 A 阈值） */
+    g_servo.id_ref_cmd = 0.5f;
+    g_servo.deadtime_v_cmd = 0.0f;
+    Servo_App_OnAdcIrq();
+    const float base_du = g_mock_bsp.last_duty[0];
+    const float base_dv = g_mock_bsp.last_duty[1];
+    const float base_dw = g_mock_bsp.last_duty[2];
+    ASSERT_FLOAT_NEAR(base_du, 0.5f, 1e-4f);
+
+    /* 开启单相死区补偿 0.24 V @ 24 V => U 相 +0.01，V/W 相 -0.01 */
+    g_servo.deadtime_v_cmd = 0.24f;
+    Servo_App_OnAdcIrq();
+    ASSERT_FLOAT_NEAR(g_mock_bsp.last_duty[0] - base_du, 0.01f, 5e-4f);
+    ASSERT_FLOAT_NEAR(g_mock_bsp.last_duty[1] - base_dv, -0.01f, 5e-4f);
+    ASSERT_FLOAT_NEAR(g_mock_bsp.last_duty[2] - base_dw, -0.01f, 5e-4f);
+
+    /* 超限输入 10.0 V 须被硬限幅在 BOARD_DEADTIME_V_MAX (0.50 V => 0.50/24 = 0.020833) */
+    g_servo.deadtime_v_cmd = 10.0f;
+    Servo_App_OnAdcIrq();
+    ASSERT_FLOAT_NEAR(g_mock_bsp.last_duty[0] - base_du, BOARD_DEADTIME_V_MAX / 24.0f, 5e-4f);
+
+    /* NaN / 负值输入回退为关闭补偿 */
+    g_servo.deadtime_v_cmd = NAN;
+    Servo_App_OnAdcIrq();
+    ASSERT_FLOAT_NEAR(g_mock_bsp.last_duty[0], base_du, 1e-5f);
+}
+
 int main(void)
 {
     RUN_TEST(test_board_cfg_static_invariants);
@@ -614,6 +677,7 @@ int main(void)
     RUN_TEST(test_app_curr_lock_fault_clears_state_and_scope_tracks_fresh_current);
     RUN_TEST(test_app_break_preempts_try_enable_moe_preserves_fault);
     RUN_TEST(test_app_stack_watermark_telemetry_monotonic);
+    RUN_TEST(test_app_curr_lock_deadtime_comp_duty_shift_and_clamp);
 
     TEST_SUMMARY();
 }

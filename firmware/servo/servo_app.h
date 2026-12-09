@@ -49,6 +49,7 @@ typedef struct
     volatile float curr_kp_cmd;             /* 电流环比例增益 (V/A)，默认 BOARD_CURR_KP_DEFAULT */
     volatile float curr_ki_cmd;             /* 电流环积分增益 (V/(A*s))，默认 BOARD_CURR_KI_DEFAULT */
     volatile float curr_v_debug_max;        /* 独立软件调试电压上限 (V)，默认 2.0 V，测抗饱和可调低 */
+    volatile float deadtime_v_cmd;          /* 单相桥臂死区补偿电压 (V)，[0, BOARD_DEADTIME_V_MAX]，0=关闭 */
     volatile float id_ref_cmd;              /* d 轴目标电流 (reference, A)，矢量限幅 <= BOARD_I_CMD_MAX_A */
     volatile float iq_ref_cmd;              /* q 轴目标电流 (reference, A)，矢量限幅 <= BOARD_I_CMD_MAX_A */
     volatile float step_id_target;          /* 阶跃测试目标 Id (A)，如 +1.0 / -1.0 */

@@ -90,3 +90,59 @@ float FOC_Svpwm_MaxVoltage(float vbus_v, float d_max)
 
     return vbus_v * FOC_INV_SQRT3 * ((2.0f * d_max) - 1.0f);
 }
+
+static float deadtime_smooth_sign(float current_a, float inv_thresh)
+{
+    if (!isfinite(current_a))
+    {
+        return 0.0f;
+    }
+    if (inv_thresh > 0.0f)
+    {
+        float ratio = current_a * inv_thresh;
+        if (ratio > 1.0f)
+        {
+            return 1.0f;
+        }
+        if (ratio < -1.0f)
+        {
+            return -1.0f;
+        }
+        return ratio;
+    }
+    if (current_a > 0.0f)
+    {
+        return 1.0f;
+    }
+    if (current_a < 0.0f)
+    {
+        return -1.0f;
+    }
+    return 0.0f;
+}
+
+FocDuty_t FOC_Svpwm_ApplyDeadtimeComp(FocDuty_t duty,
+                                      float ia,
+                                      float ib,
+                                      float ic,
+                                      float v_leg_comp,
+                                      float i_thresh_a,
+                                      float vbus_v)
+{
+    if (!isfinite(v_leg_comp) || (v_leg_comp <= 0.0f) ||
+        !isfinite(i_thresh_a) || (i_thresh_a < 0.0f) ||
+        !isfinite(vbus_v) || (vbus_v < FOC_VBUS_MIN_V))
+    {
+        return duty;
+    }
+
+    /* 单相死区占空比前馈幅值：电流流出桥臂(i > 0)体二极管钳位至 GND 失压，须叠加 +delta_d */
+    float delta_d = v_leg_comp / vbus_v;
+    float inv_thresh = (i_thresh_a > 0.0f) ? (1.0f / i_thresh_a) : 0.0f;
+
+    FocDuty_t out;
+    out.du = clamp01(duty.du + (delta_d * deadtime_smooth_sign(ia, inv_thresh)));
+    out.dv = clamp01(duty.dv + (delta_d * deadtime_smooth_sign(ib, inv_thresh)));
+    out.dw = clamp01(duty.dw + (delta_d * deadtime_smooth_sign(ic, inv_thresh)));
+    return out;
+}

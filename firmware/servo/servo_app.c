@@ -285,6 +285,7 @@ void Servo_App_Init(void)
     g_servo.curr_kp_cmd = BOARD_CURR_KP_DEFAULT;
     g_servo.curr_ki_cmd = BOARD_CURR_KI_DEFAULT;
     g_servo.curr_v_debug_max = BOARD_CURR_V_DEBUG_DEFAULT_V;
+    g_servo.deadtime_v_cmd = BOARD_DEADTIME_V_DEFAULT;
     g_servo.id_ref_cmd = 0.0f;
     g_servo.iq_ref_cmd = 0.0f;
     g_servo.step_id_target = 0.0f;
@@ -531,12 +532,37 @@ void Servo_App_OnAdcIrq(void)
 
             float v_limit = (v_dbg < v_mod_max) ? v_dbg : v_mod_max;
 
-            /* 5. 双轴 PI + 同拍 SVPWM 调制 */
+            /* 5. 双轴 PI + 同拍 SVPWM 调制 + 可选三相死区电压前馈补偿 */
             FocPiDqOut_t pi_out = FOC_Pi_StepDQ(&s_pi_d, &s_pi_q, i_reference, i_measured, BOARD_PWM_TS_S, v_limit);
             if (pi_out.valid)
             {
                 FocAlphaBeta_t v_ab = {pi_out.v_effective.d, pi_out.v_effective.q};
                 d = FOC_Svpwm(v_ab, vbus_now);
+
+                float v_dt = g_servo.deadtime_v_cmd;
+                if (!isfinite(v_dt) || (v_dt < 0.0f))
+                {
+                    v_dt = 0.0f;
+                }
+                else if (v_dt > BOARD_DEADTIME_V_MAX)
+                {
+                    v_dt = BOARD_DEADTIME_V_MAX;
+                }
+                if (v_dt > 0.0f)
+                {
+                    /* 用指令电流反 Clarke 极性驱动死区前馈（纯前馈无零点负阻正反馈，且阶跃首拍即时补偿） */
+                    const float ia_ref = i_reference.d;
+                    const float ib_ref = (-0.5f * i_reference.d) + (0.866025404f * i_reference.q);
+                    const float ic_ref = (-0.5f * i_reference.d) - (0.866025404f * i_reference.q);
+                    d = FOC_Svpwm_ApplyDeadtimeComp(d,
+                                                    ia_ref,
+                                                    ib_ref,
+                                                    ic_ref,
+                                                    v_dt,
+                                                    BOARD_DEADTIME_I_THRESH_A,
+                                                    vbus_now);
+                }
+
                 g_servo.vd_req = pi_out.v_requested.d;
                 g_servo.vd_eff = pi_out.v_effective.d;
                 g_servo.pi_sat = pi_out.saturated ? 1U : 0U;

@@ -46,12 +46,17 @@
 #define BOARD_STATIC_MAX_V (0.6f)        /* 门禁1 静态固定矢量测试电压硬上限(V) */
 #define BOARD_SCOPE_FRAMES (256U)        /* 256 帧 @20 khz = 12.8ms*/
 
-/* M3.1-B 锁轴电流环起步参数（500 Hz 带宽：L=80 uH, R=0.23 Ohm）与调试安全限幅 */
-#define BOARD_CURR_KP_DEFAULT (0.251f)        /* Kp = L * 2*pi*500 ≈ 0.251 V/A */
-#define BOARD_CURR_KI_DEFAULT (723.0f)        /* Ki = R * 2*pi*500 ≈ 723 V/(A*s) */
+/* 锁轴电流环实测辨识默认参数（500 Hz 带宽：实测 L_eff ≈ 350 uH, R_eff = 0.317 Ohm）与调试安全限幅 */
+#define BOARD_CURR_KP_DEFAULT (1.15f)         /* 实板积分辨识 L_eff ≈ 350 uH -> Kp ≈ 1.15 V/A */
+#define BOARD_CURR_KI_DEFAULT (996.0f)        /* 实板 8 点双极性 I-V 拟合 R_eff = 0.317 Ohm -> Ki = R_eff * 2*pi*500 ≈ 996 V/(A*s) */
 #define BOARD_CURR_V_DEBUG_DEFAULT_V (2.0f)   /* 独立低电压调试上限默认 2.0 V（远低于 11.09 V） */
 #define BOARD_CURR_V_DEBUG_MAX_V (11.1f)      /* 调试上限硬封顶，再与本拍 SVPWM 调制圆取小 */
 #define BOARD_STEP_PRE_FRAMES (32U)           /* 阶跃前导稳态帧数（32 帧 = 1.6 ms，后 224 帧阶跃） */
+
+/* 死区电压前馈补偿参数（单相桥臂等效死区压降 V_leg = 0.75 * V_dead_d） */
+#define BOARD_DEADTIME_V_DEFAULT (0.22f)      /* 8 点双极性 I-V 实测 V_dead_d = 0.2915 V -> V_leg = 0.2186 V ≈ 0.22 V */
+#define BOARD_DEADTIME_V_MAX (0.50f)          /* 单相桥臂死区补偿电压硬上限 (V) */
+#define BOARD_DEADTIME_I_THRESH_A (0.08f)     /* 过零线性斜坡阈值 (A)，高于空载约 ±0.05 A 采样噪声 */
 
 /* 中断抢占优先级分级（NVIC_PRIORITYGROUP_4，数值越小优先级越高） */
 #define BOARD_IRQ_PRIO_BREAK (0U) /* TIM1 硬件过流 Break：最高优先级，永不被 BASEPRI 常规临界区屏蔽 */

@@ -941,6 +941,44 @@ static void dump_svpwm_csv(const char *path)
     fclose(fp);
 }
 
+static void test_svpwm_deadtime_comp_polarity_ramp_and_guards(void)
+{
+    const FocDuty_t base = {0.5f, 0.5f, 0.5f};
+
+    /* 1. 满幅正电流（锁轴 theta_e=0: Ia=+1.0, Ib=-0.5, Ic=-0.5），V_leg=0.24 V @ 24 V => delta_d = 0.01 */
+    const FocDuty_t d_pos = FOC_Svpwm_ApplyDeadtimeComp(base, 1.0f, -0.5f, -0.5f, 0.24f, 0.08f, 24.0f);
+    ASSERT_FLOAT_NEAR(d_pos.du, 0.51f, 1e-6f);
+    ASSERT_FLOAT_NEAR(d_pos.dv, 0.49f, 1e-6f);
+    ASSERT_FLOAT_NEAR(d_pos.dw, 0.49f, 1e-6f);
+    /* 验证幅值不变 Clarke 合成 d 轴补偿电压严格等于 (4/3) * V_leg = 0.32 V */
+    const float dva = (d_pos.du - base.du) * 24.0f;
+    const float dvb = (d_pos.dv - base.dv) * 24.0f;
+    const float dvc = (d_pos.dw - base.dw) * 24.0f;
+    const float dvd = (2.0f / 3.0f) * (dva - 0.5f * dvb - 0.5f * dvc);
+    ASSERT_FLOAT_NEAR(dvd, 0.32f, 1e-5f);
+
+    /* 2. 过零线性斜坡：半阈值电流 (+0.04 A / 0.08 A) => 半幅偏移 +0.005，零电流 => 0 偏移 */
+    const FocDuty_t d_ramp = FOC_Svpwm_ApplyDeadtimeComp(base, 0.04f, 0.0f, -0.04f, 0.24f, 0.08f, 24.0f);
+    ASSERT_FLOAT_NEAR(d_ramp.du, 0.505f, 1e-6f);
+    ASSERT_FLOAT_NEAR(d_ramp.dv, 0.500f, 1e-6f);
+    ASSERT_FLOAT_NEAR(d_ramp.dw, 0.495f, 1e-6f);
+
+    /* 3. 异常参数保护：关闭(0)、负值、母线过低、NaN 电流、占空比越界钳位 */
+    const FocDuty_t d_off = FOC_Svpwm_ApplyDeadtimeComp(base, 1.0f, -0.5f, -0.5f, 0.0f, 0.08f, 24.0f);
+    ASSERT_FLOAT_NEAR(d_off.du, 0.5f, 1e-6f);
+    const FocDuty_t d_lowv = FOC_Svpwm_ApplyDeadtimeComp(base, 1.0f, -0.5f, -0.5f, 0.24f, 0.08f, 0.5f);
+    ASSERT_FLOAT_NEAR(d_lowv.du, 0.5f, 1e-6f);
+    const FocDuty_t d_nan = FOC_Svpwm_ApplyDeadtimeComp(base, NAN, 1.0f, -1.0f, 0.24f, 0.08f, 24.0f);
+    ASSERT_FLOAT_NEAR(d_nan.du, 0.5f, 1e-6f);
+    ASSERT_FLOAT_NEAR(d_nan.dv, 0.51f, 1e-6f);
+    ASSERT_FLOAT_NEAR(d_nan.dw, 0.49f, 1e-6f);
+
+    const FocDuty_t edge = {0.995f, 0.005f, 0.5f};
+    const FocDuty_t d_clamp = FOC_Svpwm_ApplyDeadtimeComp(edge, 1.0f, -1.0f, 0.0f, 0.48f, 0.08f, 24.0f);
+    ASSERT_FLOAT_NEAR(d_clamp.du, 1.0f, 1e-6f);
+    ASSERT_FLOAT_NEAR(d_clamp.dv, 0.0f, 1e-6f);
+}
+
 int main(int argc, char **argv)
 {
     RUN_TEST(test_clarke_known_points);
@@ -959,6 +997,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_pi_anti_windup_freeze_and_unwind);
     RUN_TEST(test_pi_invalid_inputs_preserve_state);
     RUN_TEST(test_svpwm_max_voltage_and_pi_chain);
+    RUN_TEST(test_svpwm_deadtime_comp_polarity_ramp_and_guards);
     RUN_TEST(test_encoder_wraparound_dir_and_zero_align);
     RUN_TEST(test_encoder_speed_m_method_and_lpf);
     RUN_TEST(test_encoder_invalid_inputs_preserve_state);
