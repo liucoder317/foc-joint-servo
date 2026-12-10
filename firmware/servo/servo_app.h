@@ -78,6 +78,14 @@ typedef struct
     volatile uint8_t fra_state;             /* 扫频状态镜像：0=IDLE，1=RUNNING，2=DONE */
     volatile uint8_t fra_progress;          /* 已完成频点数（0..14） */
     volatile uint8_t fra_export_ok;         /* 最近一次 FRA CSV 导出结果（1=成功，0=失败/未导出） */
+
+    /* M4.1 编码器外设与方向验证遥测（SPI 仅在 MOE=0 慢环采样，绝不进 20 kHz ISR） */
+    volatile uint8_t enc_init_ok;           /* 编码器外设初始化就绪（1=TIM4/SPI1/UCPD_DBDIS 正常） */
+    volatile uint16_t enc_abz_cnt;          /* TIM4->CNT 实时 16 位 ABZ 计数（0..65535，4096 CPR） */
+    volatile uint8_t enc_z_pin;             /* PB8 Z 相实时电平（0/1） */
+    volatile uint16_t enc_spi_raw;          /* 最近一次 KTH7823 SPI1 Mode 3 原始 16 位角（MOE=0 更新） */
+    volatile uint8_t enc_spi_ok;            /* 最近一次 SPI1 读帧是否成功（1=成功，0=失败/未读） */
+    volatile uint32_t enc_spi_err_cnt;      /* SPI1 读帧超时/失败累计次数 */
 } ServoTelemetry_t;
 
 extern ServoTelemetry_t g_servo;

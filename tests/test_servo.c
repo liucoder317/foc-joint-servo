@@ -993,6 +993,53 @@ static void test_app_fra_break_preempt_on_last_tick_cannot_export_done(void)
     ASSERT_TRUE(g_mock_bsp.uart_lines == 15U);
 }
 
+static void test_app_m41_encoder_telemetry_and_moe_spi_gate(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_abz_cnt = 1024U;
+    g_mock_bsp.enc_z_pin = true;
+    g_mock_bsp.enc_spi_raw = 0x4321U;
+    Servo_App_Init();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE);
+    ASSERT_TRUE(g_servo.enc_init_ok == 1U);
+    ASSERT_TRUE(g_servo.enc_abz_cnt == 1024U);
+    ASSERT_TRUE(g_servo.enc_z_pin == 1U);
+
+    /* IDLE (MOE=0) 下每 10 ms 采一次 SPI，同步更新 ABZ 与 Z */
+    g_mock_bsp.enc_abz_cnt = 4096U;
+    g_mock_bsp.enc_z_pin = false;
+    g_mock_bsp.enc_spi_raw = 0xABCDU;
+    for (uint32_t ms = 0U; ms < 10U; ms++)
+    {
+        MockBsp_AdvanceMs(1U);
+        Servo_App_Poll();
+    }
+    ASSERT_TRUE(g_servo.enc_abz_cnt == 4096U);
+    ASSERT_TRUE(g_servo.enc_z_pin == 0U);
+    ASSERT_TRUE(g_servo.enc_spi_ok == 1U);
+    ASSERT_TRUE(g_servo.enc_spi_raw == 0xABCDU);
+    ASSERT_TRUE(g_mock_bsp.enc_spi_read_cnt == 1U);
+    ASSERT_TRUE(!g_mock_bsp.enc_spi_called_while_moe);
+
+    /* 开波进入 RUNNING (MOE=1) 后：ABZ 仍刷新，但严禁调用 SPI 读帧 */
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_VF;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+    ASSERT_TRUE(g_mock_bsp.moe_enabled);
+
+    g_mock_bsp.enc_abz_cnt = 8192U;
+    for (uint32_t ms = 0U; ms < 25U; ms++)
+    {
+        MockBsp_AdvanceMs(1U);
+        Servo_App_Poll();
+    }
+    ASSERT_TRUE(g_servo.enc_abz_cnt == 8192U);
+    ASSERT_TRUE(g_mock_bsp.enc_spi_read_cnt == 1U);
+    ASSERT_TRUE(!g_mock_bsp.enc_spi_called_while_moe);
+}
+
 int main(void)
 {
     RUN_TEST(test_board_cfg_static_invariants);
@@ -1016,6 +1063,7 @@ int main(void)
     RUN_TEST(test_app_fra_sweep_lifecycle_and_safe_export_gate);
     RUN_TEST(test_app_fra_aborts_on_adc_miss_and_timing_overrun);
     RUN_TEST(test_app_fra_break_preempt_on_last_tick_cannot_export_done);
+    RUN_TEST(test_app_m41_encoder_telemetry_and_moe_spi_gate);
 
     TEST_SUMMARY();
 }

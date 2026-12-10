@@ -72,4 +72,10 @@
 #define BOARD_STACK_PAINT_PATTERN (0xA5A5A5A5UL)
 #define BOARD_STACK_WARN_PCT (60.0f)
 
+/* M4.1 编码器硬件常数（方向与分辨率已实测；丝印与两帧 CRC 排除支持 KTH7823-N，多角度复验待 M4.2 前补测） */
+#define BOARD_ENC_CPR (4096)              /* TIM4 4 倍频每机械圈计数（ARR = 0xFFFF = 16 圈） */
+#define BOARD_ENC_POLE_PAIRS (4U)         /* 42EM64 PMSM 极对数 */
+#define BOARD_ENC_SPI_TO_ABZ_SIGN (1)     /* 实测 dSPI/dABZ = 15037/940 = 15.997，SPI 与 ABZ 同向 */
+#define BOARD_ENC_ABZ_DIR (1)             /* 低压 VF +12.57 rad/s 正转时 TIM4->CNT 严格递增 */
+
 #endif /* BOARD_CFG_H */

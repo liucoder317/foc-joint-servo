@@ -1542,6 +1542,11 @@
               <FileType>1</FileType>
               <FilePath>..\bsp\bsp_uart.c</FilePath>
             </File>
+            <File>
+              <FileName>bsp_encoder.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\bsp\bsp_encoder.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

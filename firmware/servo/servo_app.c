@@ -1,5 +1,6 @@
 #include "servo_app.h"
 #include "board_cfg.h"
+#include "bsp_encoder.h"
 #include "bsp_power.h"
 #include "bsp_uart.h"
 #include "foc_fra.h"
@@ -19,6 +20,8 @@
 #define SERVO_FRA_UART_TIMEOUT_MS (20U)
 #define SERVO_FRA_LINE_BUF_SIZE (128U)
 #define SERVO_FRA_NUM_POINTS (14U)
+#define SERVO_ENC_SPI_POLL_MS (10U)
+#define SERVO_ENC_SPI_TIMEOUT_US (200U)
 
 /* 14 个对数分布扫频点（50~2000 Hz，在 20 kHz 采样下均具备精确整周期采样拍数，零频谱泄漏） */
 static const float k_fra_freqs_hz[SERVO_FRA_NUM_POINTS] = {
@@ -35,6 +38,7 @@ static uint32_t s_tick_led = 0U;
 static uint32_t s_tick_1ms = 0U;
 static uint32_t s_last_adc_irq_cnt = 0U;
 static uint8_t s_adc_stall_cnt = 0U;
+static uint8_t s_enc_spi_div_cnt = 0U;
 
 static FocPi_t s_pi_d;                  /* d 轴电流环 PI（内部含 d 轴积分存钱罐 s_pi_d.integral） */
 static FocPi_t s_pi_q;                  /* q 轴电流环 PI（内部含 q 轴积分存钱罐 s_pi_q.integral） */
@@ -344,6 +348,13 @@ void Servo_App_Init(void)
     g_servo.fra_state = (uint8_t)FOC_FRA_IDLE;
     g_servo.fra_progress = 0U;
     g_servo.fra_export_ok = 0U;
+    g_servo.enc_init_ok = 0U;
+    g_servo.enc_abz_cnt = 0U;
+    g_servo.enc_z_pin = 0U;
+    g_servo.enc_spi_raw = 0U;
+    g_servo.enc_spi_ok = 0U;
+    g_servo.enc_spi_err_cnt = 0U;
+    s_enc_spi_div_cnt = 0U;
     FOC_Fra_Init(&s_fra);
     s_fra_active = false;
     s_fra_exporting = false;
@@ -372,10 +383,16 @@ void Servo_App_Init(void)
     s_vbus_inited = false;
     s_adc_stall_cnt = 0U;
 
-    /* 1. 启动运放、双 ADC 校准与 20 kHz 注入触发（此时保持 MOE=0） */
+    /* 1. 启动运放、双 ADC 校准与 20 kHz 注入触发（此时保持 MOE=0），并初始化编码器外设 */
     if (!BSP_Power_InitAnalog())
     {
         Servo_Fault_Latch(SERVO_FAULT_INIT_FAIL);
+    }
+    g_servo.enc_init_ok = BSP_Encoder_Init() ? 1U : 0U;
+    if (g_servo.enc_init_ok != 0U)
+    {
+        g_servo.enc_abz_cnt = BSP_Encoder_ReadAbzCnt();
+        g_servo.enc_z_pin = BSP_Encoder_ReadZPin() ? 1U : 0U;
     }
 
     /* 2. 1024 帧上电零偏校准（短临界区取同帧快照） */
@@ -836,6 +853,34 @@ static void servo_step_1ms(void)
     g_servo.timing_max_us = ((float)g_servo.timing_ticks_max * 1000000.0f) / BOARD_TIM1_CLK_HZ;
     g_servo.fra_state = (uint8_t)s_fra.state;
     g_servo.fra_progress = s_fra.cur_idx;
+    if (g_servo.enc_init_ok != 0U)
+    {
+        g_servo.enc_abz_cnt = BSP_Encoder_ReadAbzCnt();
+        g_servo.enc_z_pin = BSP_Encoder_ReadZPin() ? 1U : 0U;
+        if (!BSP_Power_IsMoeEnabled())
+        {
+            s_enc_spi_div_cnt++;
+            if (s_enc_spi_div_cnt >= SERVO_ENC_SPI_POLL_MS)
+            {
+                s_enc_spi_div_cnt = 0U;
+                uint16_t spi_raw = 0U;
+                if (BSP_Encoder_ReadSpiRaw(&spi_raw, SERVO_ENC_SPI_TIMEOUT_US))
+                {
+                    g_servo.enc_spi_raw = spi_raw;
+                    g_servo.enc_spi_ok = 1U;
+                }
+                else
+                {
+                    g_servo.enc_spi_ok = 0U;
+                    g_servo.enc_spi_err_cnt++;
+                }
+            }
+        }
+        else
+        {
+            s_enc_spi_div_cnt = 0U;
+        }
+    }
     update_stack_watermark();
     if (Servo_Fault_HasAny())
     {

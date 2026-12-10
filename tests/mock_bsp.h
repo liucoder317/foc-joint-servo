@@ -1,6 +1,7 @@
 #ifndef MOCK_BSP_H
 #define MOCK_BSP_H
 
+#include "bsp_encoder.h"
 #include "bsp_power.h"
 #include "bsp_uart.h"
 #include <stdbool.h>
@@ -53,6 +54,14 @@ typedef struct
     uint32_t inject_break_on_uart_line;
     uint32_t stack_size_bytes;
     uint32_t stack_used_peak_bytes;
+
+    bool enc_init_ok;
+    uint16_t enc_abz_cnt;
+    bool enc_z_pin;
+    bool enc_spi_ok;
+    uint16_t enc_spi_raw;
+    uint32_t enc_spi_read_cnt;
+    bool enc_spi_called_while_moe;
 
     char uart_buf[MOCK_UART_BUF_SIZE];
     uint32_t uart_len;

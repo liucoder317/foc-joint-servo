@@ -25,6 +25,8 @@ void MockBsp_Reset(void)
     g_mock_bsp.uart_ok = true;
     g_mock_bsp.stack_size_bytes = 2048U;
     g_mock_bsp.stack_used_peak_bytes = 512U;
+    g_mock_bsp.enc_init_ok = true;
+    g_mock_bsp.enc_spi_ok = true;
 
     g_mock_bsp.adc_raw[0] = 2048U;
     g_mock_bsp.adc_raw[1] = 2048U;
@@ -342,5 +344,41 @@ bool BSP_Uart_WriteBlocking(const uint8_t *data, uint32_t len, uint32_t timeout_
             g_mock_bsp.uart_lines++;
         }
     }
+    return true;
+}
+
+bool BSP_Encoder_Init(void)
+{
+    return g_mock_bsp.enc_init_ok;
+}
+
+uint16_t BSP_Encoder_ReadAbzCnt(void)
+{
+    return g_mock_bsp.enc_abz_cnt;
+}
+
+void BSP_Encoder_WriteAbzCnt(uint16_t cnt)
+{
+    g_mock_bsp.enc_abz_cnt = cnt;
+}
+
+bool BSP_Encoder_ReadZPin(void)
+{
+    return g_mock_bsp.enc_z_pin;
+}
+
+bool BSP_Encoder_ReadSpiRaw(uint16_t *out_raw, uint32_t timeout_us)
+{
+    (void)timeout_us;
+    g_mock_bsp.enc_spi_read_cnt++;
+    if (g_mock_bsp.moe_enabled)
+    {
+        g_mock_bsp.enc_spi_called_while_moe = true;
+    }
+    if (!g_mock_bsp.enc_spi_ok || (out_raw == NULL))
+    {
+        return false;
+    }
+    *out_raw = g_mock_bsp.enc_spi_raw;
     return true;
 }
