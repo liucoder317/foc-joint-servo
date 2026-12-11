@@ -14,8 +14,8 @@
 | :--- | :--- | :--- | :--- |
 | **启动与胶水层** | `firmware/Core/` | HAL / CMSIS + `servo/`（异常向量直调 `bsp/` 为明确例外） | CubeMX 生成的时钟与外设初始化、中断向量分发；`NMI/HardFault/...` 异常向量薄胶水直调 `BSP_Power_EmergencyDisablePwm()` 硬封波；`main.c` 只做初始化和轮询调用 |
 | **板级抽象层（BSP）** | `firmware/bsp/` | **唯一允许直接访问 HAL/寄存器的业务层** | `board_cfg.h` 集中管理硬件参数与阈值；`bsp_power.h/.c` 封装 OPAMP、双 ADC、TIM1 PWM、COMP1+DAC3 Break、LED/调试脚、临界区、计时与屏障；`bsp_uart.h/.c` 封装 `USART3` 安全态发送（后续补 CAN 收发） |
-| **通信协议层** | `firmware/comm/`（M5 计划） | **零 HAL 依赖**（纯字节帧编解码） | Classic CAN（500 kbps，`PDO ≤ 8 B` / CiA 402 指令帧，后续按需扩展最小 CANopen 子集或 MIT 阻抗），与底层驱动解耦，支持主机端单测 |
-| **应用与安全层** | `firmware/servo/` | **零 HAL 依赖**（通过 `bsp/`、`comm/`、`foc/` 交互） | `servo_app.h/.c` 管理五态状态机与 `g_servo` 遥测；`servo_fault.h/.c` 管理故障位掩码、首故障锁存、软过流与母线过欠压判定；`servo_openloop.h/.c` 负责 M2 VF 开环；`servo_scope.h/.c` 负责 256 帧 × 32 B 单缓冲录波与安全态分片 CSV 导出 |
+| **通信协议层** | `common/can_proto/`（已完成主机单测，M5 上板） | **零 HAL 依赖**（纯字节帧编解码） | Classic CAN（500 kbps，`PDO ≤ 8 B` / CiA 402 指令帧，后续按需扩展最小 CANopen 子集或 MIT 阻抗），与底层驱动解耦，支持主机端单测 |
+| **应用与安全层** | `firmware/servo/` | **零 HAL 依赖**（通过 `bsp/`、`common/can_proto/`、`foc/` 交互） | `servo_app.h/.c` 管理五态状态机与 `g_servo` 遥测；`servo_fault.h/.c` 管理故障位掩码、首故障锁存、软过流与母线过欠压判定；`servo_openloop.h/.c` 负责 M2 VF 开环；`servo_scope.h/.c` 负责 256 帧 × 32 B 单缓冲录波与安全态分片 CSV 导出 |
 | **纯 C 算法层** | `firmware/foc/`（M2–M3 已落地） | **零 HAL / 零 BSP 依赖**（纯 C11 + `<math.h>`） | Clarke / Park / 反 Park、零序中点法 SVPWM + `FOC_Svpwm_MaxVoltage`、d/q 双轴电流环 PI（含防溢出电压圆等比限幅与条件抗饱和），直接由 `tests/` 在主机端编跑单元测试 |
 
 ### 关键板级抽象接口（`firmware/bsp/bsp_power.h`）
