@@ -8,19 +8,19 @@
 /* 170 MHz 系统时钟下 DWT 周期换算与 KTH7823 SPI Mode 3 精确延时参数：
  * 1 cycle = 5.882 ns；T_H >= 120 ns -> >= 25 cycles (147 ns)；
  * T_pause > 150 ns -> >= 35 cycles (206 ns)。 */
-#define BSP_ENC_CYCLES_PER_US      (170UL)
-#define BSP_ENC_SPI_TH_CYCLES      (25UL)
-#define BSP_ENC_SPI_TPAUSE_CYCLES  (35UL)
+#define BSP_ENC_CYCLES_PER_US (170UL)
+#define BSP_ENC_SPI_TH_CYCLES (25UL)
+#define BSP_ENC_SPI_TPAUSE_CYCLES (35UL)
 #define BSP_ENC_SPI_MAX_TIMEOUT_US (100000UL)
 
 /* TIM4 输入滤波系数：CKD=DIV1 下 Filter=6 对应 fDTS/4, N=6 -> 0.141 us 数字消抖 */
-#define BSP_ENC_TIM4_IC_FILTER     (6UL)
+#define BSP_ENC_TIM4_IC_FILTER (6UL)
 
 /* SPI1 波特率分频：BR[2:0] = 6 -> fPCLK2 / 128 = 170 MHz / 128 = 1.328125 MHz */
-#define BSP_ENC_SPI1_BR_DIV128     (6UL)
+#define BSP_ENC_SPI1_BR_DIV128 (6UL)
 
 /* SPI1 16-bit 数据长度编码：DS[3:0] = 15 (0b1111) */
-#define BSP_ENC_SPI1_DS_16BIT      (15UL)
+#define BSP_ENC_SPI1_DS_16BIT (15UL)
 
 static bool s_enc_inited = false;
 static uint32_t s_last_cs_high_cyc = 0U;
@@ -31,13 +31,22 @@ static void bsp_enc_enable_dwt(void)
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 }
 
-static void bsp_enc_delay_cycles(uint32_t cycles)
+/* 有界 DWT 周期延时：正常 170 MHz 下每轮循环至少数个周期，绝不提前退出；
+ * 若 DWT->CYCCNT 停摆（恒定不变），则在有限迭代后安全退出并返回 false，杜绝死等。 */
+static bool bsp_enc_delay_cycles_checked(uint32_t cycles)
 {
     const uint32_t start = DWT->CYCCNT;
+    const uint32_t max_spin = (cycles * 8U) + 64U;
+    uint32_t spin = 0U;
     while ((uint32_t)(DWT->CYCCNT - start) < cycles)
     {
-        /* 忙等至满足 KTH7823 CS 保持/间隔最小时间 */
+        spin++;
+        if (spin >= max_spin)
+        {
+            return false;
+        }
     }
+    return true;
 }
 
 static inline void bsp_enc_cs_low(void)
@@ -157,16 +166,26 @@ bool BSP_Encoder_ReadSpiRaw(uint16_t *out_raw, uint32_t timeout_us)
                               ? BSP_ENC_SPI_MAX_TIMEOUT_US
                               : timeout_us;
     const uint32_t timeout_cyc = clamped_us * BSP_ENC_CYCLES_PER_US;
+    const uint32_t t0_ms = HAL_GetTick();
+    const uint32_t timeout_ms = (clamped_us / 1000U) + 2U;
 
-    /* 保证与上一帧 CS 拉高之间的最小间隔 T_pause > 150 ns (>= 35 cycles) */
-    while ((uint32_t)(DWT->CYCCNT - s_last_cs_high_cyc) < BSP_ENC_SPI_TPAUSE_CYCLES)
+    /* 保证与上一帧 CS 拉高之间的最小间隔 T_pause > 150 ns (>= 35 cycles)，并防 DWT 停摆死等 */
     {
-        /* 忙等满足 T_pause */
+        const uint32_t max_pause_spin = (BSP_ENC_SPI_TPAUSE_CYCLES * 8U) + 64U;
+        uint32_t pause_spin = 0U;
+        while ((uint32_t)(DWT->CYCCNT - s_last_cs_high_cyc) < BSP_ENC_SPI_TPAUSE_CYCLES)
+        {
+            pause_spin++;
+            if ((pause_spin >= max_pause_spin) || ((HAL_GetTick() - t0_ms) >= timeout_ms))
+            {
+                return false;
+            }
+        }
     }
 
-    /* 清空残留 RX FIFO 与 OVR 标志（严格使用 16 位指针访问 DR） */
+    /* 清空残留 RX FIFO 与 OVR 标志（严格使用 16 位指针访问 DR，加 4 次上限防硬件异常卡死） */
     volatile uint16_t *const spi_dr16 = (volatile uint16_t *)&SPI1->DR;
-    while ((SPI1->SR & SPI_SR_FRLVL) != 0U)
+    for (uint32_t drain = 0U; (drain < 4U) && ((SPI1->SR & SPI_SR_FRLVL) != 0U); drain++)
     {
         (void)(*spi_dr16);
     }
@@ -178,11 +197,16 @@ bool BSP_Encoder_ReadSpiRaw(uint16_t *out_raw, uint32_t timeout_us)
 
     const uint32_t t0 = DWT->CYCCNT;
     bsp_enc_cs_low();
-    bsp_enc_delay_cycles(BSP_ENC_SPI_TH_CYCLES);
+    if (!bsp_enc_delay_cycles_checked(BSP_ENC_SPI_TH_CYCLES))
+    {
+        bsp_enc_cs_high();
+        return false;
+    }
 
     while ((SPI1->SR & SPI_SR_TXE) == 0U)
     {
-        if ((uint32_t)(DWT->CYCCNT - t0) >= timeout_cyc)
+        if (((uint32_t)(DWT->CYCCNT - t0) >= timeout_cyc) ||
+            ((HAL_GetTick() - t0_ms) >= timeout_ms))
         {
             bsp_enc_cs_high();
             return false;
@@ -194,7 +218,8 @@ bool BSP_Encoder_ReadSpiRaw(uint16_t *out_raw, uint32_t timeout_us)
 
     while ((SPI1->SR & SPI_SR_RXNE) == 0U)
     {
-        if ((uint32_t)(DWT->CYCCNT - t0) >= timeout_cyc)
+        if (((uint32_t)(DWT->CYCCNT - t0) >= timeout_cyc) ||
+            ((HAL_GetTick() - t0_ms) >= timeout_ms))
         {
             bsp_enc_cs_high();
             return false;
@@ -205,16 +230,29 @@ bool BSP_Encoder_ReadSpiRaw(uint16_t *out_raw, uint32_t timeout_us)
 
     while ((SPI1->SR & SPI_SR_BSY) != 0U)
     {
-        if ((uint32_t)(DWT->CYCCNT - t0) >= timeout_cyc)
+        if (((uint32_t)(DWT->CYCCNT - t0) >= timeout_cyc) ||
+            ((HAL_GetTick() - t0_ms) >= timeout_ms))
         {
             bsp_enc_cs_high();
             return false;
         }
     }
 
-    bsp_enc_delay_cycles(BSP_ENC_SPI_TH_CYCLES);
+    const bool hold_ok = bsp_enc_delay_cycles_checked(BSP_ENC_SPI_TH_CYCLES);
     bsp_enc_cs_high();
+
+    if (!hold_ok ||
+        ((uint32_t)(DWT->CYCCNT - t0) >= timeout_cyc) ||
+        ((HAL_GetTick() - t0_ms) >= timeout_ms))
+    {
+        return false;
+    }
 
     *out_raw = rx_raw;
     return true;
+}
+
+uint32_t BSP_Encoder_GetCycles(void)
+{
+    return DWT->CYCCNT;
 }

@@ -22,4 +22,7 @@ bool BSP_Encoder_ReadZPin(void);
  * 含 DWT 精确 CS 建立/保持/帧间隔延时与有界微秒超时；绝不在 20 kHz ISR 中调用。 */
 bool BSP_Encoder_ReadSpiRaw(uint16_t *out_raw, uint32_t timeout_us);
 
+/* 读取 170 MHz DWT 32 位自由运行周期计数（供冷启动精确 15 ms 静止窗调度与核验） */
+uint32_t BSP_Encoder_GetCycles(void);
+
 #endif /* BSP_ENCODER_H */

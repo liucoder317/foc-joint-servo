@@ -2,6 +2,7 @@
 #include "mock_bsp.h"
 #include "board_cfg.h"
 #include "servo_app.h"
+#include "servo_enc.h"
 #include "servo_fault.h"
 #include "servo_scope.h"
 
@@ -271,11 +272,12 @@ static void test_app_idle_to_running_sequence_and_duty_clamp(void)
     ASSERT_FLOAT_NEAR(g_servo.vf_vq_cmd, 0.0f, 1e-6f);
     ASSERT_FLOAT_NEAR(g_servo.static_vd_cmd, 0.0f, 1e-6f);
 
-    /* 关闭自动 ADC，验证极性反号 BOARD_I_SIGN 与 D_max 调制上限钳位 */
+    /* 关闭自动 ADC，验证极性反号 BOARD_I_SIGN 与 D_max 调制上限钳位（改指令后经 Poll 发布双缓冲快照） */
     g_mock_bsp.auto_adc_on_tick = false;
     MockBsp_SetPhaseCurrentRaw(2048U + 50U, 2048U, 2048U);
     g_servo.vf_vq_cmd = 1.0f;
     g_servo.vbus_v = 1.5f;
+    Servo_App_Poll();
     Servo_App_OnAdcIrq();
 
     ASSERT_FLOAT_NEAR(g_servo.i_abc[0], -50.0f * BOARD_I_PER_LSB, 1e-4f);
@@ -380,11 +382,13 @@ static void test_app_curr_lock_debug_vlim_and_sat(void)
     Servo_App_Poll();
     ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
 
-    /* 第一拍先完成模式切换同步，再刻意压低独立调试电压上限至 0.35 V 测试饱和 */
+    /* 第一拍先完成模式同步，再刻意压低独立调试电压上限至 0.35 V（经 Poll 发布双缓冲快照）测试饱和 */
+    g_mock_bsp.auto_adc_on_tick = false;
     Servo_App_OnAdcIrq();
     g_servo.curr_v_debug_max = 0.35f;
     g_servo.id_ref_cmd = 2.0f;
     g_servo.iq_ref_cmd = 0.0f;
+    Servo_App_Poll();
     Servo_App_OnAdcIrq();
 
     /* kp=0.251 * 2.0 + ki=723 * 2.0 * 50us ≈ 0.574 V > 0.35 V，必须被压到 0.35 V 并置位 pi_sat */
@@ -397,6 +401,7 @@ static void test_app_curr_lock_debug_vlim_and_sat(void)
     g_servo.curr_v_debug_max = 2.0f;
     g_servo.id_ref_cmd = 0.0f;
     g_servo.iq_ref_cmd = 0.0f;
+    Servo_App_Poll();
     /* BOARD_I_SIGN = -1.0f，所以 raw < 2048 对应正电流（2048 - 46 ≈ +1.01 A） */
     MockBsp_SetPhaseCurrentRaw(2002U, 2071U, 2071U);
     Servo_App_OnAdcIrq();
@@ -408,6 +413,7 @@ static void test_app_curr_lock_debug_vlim_and_sat(void)
     g_servo.curr_v_debug_max = 11.0f;
     g_servo.id_ref_cmd = 3.0f; /* 超 2.2 A，应被限幅到 2.2 A */
     g_servo.curr_kp_cmd = 5.0f;
+    Servo_App_Poll();
     MockBsp_SetVbusVolts(10.0f); /* 10 / sqrt(3) * 0.8 ≈ 4.619 V，远低于滤波后的 24 V */
     Servo_App_OnAdcIrq();
     ASSERT_TRUE(g_servo.pi_sat == 1U);
@@ -425,9 +431,11 @@ static void test_app_curr_lock_step_trigger_and_reset_on_stop(void)
     Servo_App_Poll();
     ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
 
-    /* 先运行一拍同步模式并给非零 q 轴电流积累 q 轴积分，再触发确定性阶跃（目标 +1.0 A） */
+    /* 先运行一拍并给非零 q 轴电流积累 q 轴积分，再触发确定性阶跃（目标 +1.0 A） */
+    g_mock_bsp.auto_adc_on_tick = false;
     Servo_App_OnAdcIrq();
     g_servo.iq_ref_cmd = 0.5f;
+    Servo_App_Poll();
     Servo_App_OnAdcIrq();
     g_servo.iq_ref_cmd = 0.0f;
 
@@ -437,16 +445,17 @@ static void test_app_curr_lock_step_trigger_and_reset_on_stop(void)
     ASSERT_TRUE(g_servo.step_trigger_cmd == 0U);
     ASSERT_TRUE(Servo_Scope_GetState() == SCOPE_ARMED);
 
-    /* 严格验证完整 32 帧前导（索引 0..31）期间 id_ref_cmd 均保持 0.0 A */
+    /* 严格验证完整 32 帧前导（索引 0..31）期间输出保持 0 V，且 ISR 不篡改 g_servo.id_ref_cmd */
     for (uint32_t i = 0U; i < BOARD_STEP_PRE_FRAMES; i++)
     {
         Servo_App_OnAdcIrq();
+        ASSERT_FLOAT_NEAR(g_servo.vd_eff, 0.0f, 1e-6f);
         ASSERT_FLOAT_NEAR(g_servo.id_ref_cmd, 0.0f, 1e-6f);
     }
 
-    /* 第 33 拍（索引 32）精准打阶跃至 +1.0 A */
+    /* 第 33 拍（索引 32）精准打阶跃至 +1.0 A（ISR 私有覆写，不违反单写者修改 g_servo.id_ref_cmd） */
     Servo_App_OnAdcIrq();
-    ASSERT_FLOAT_NEAR(g_servo.id_ref_cmd, 1.0f, 1e-6f);
+    ASSERT_FLOAT_NEAR(g_servo.id_ref_cmd, 0.0f, 1e-6f);
     ASSERT_TRUE(g_servo.vd_eff > 0.20f);
 
     /* 补齐剩余帧录满 256 帧（32 前导 + 224 阶跃） */
@@ -457,6 +466,7 @@ static void test_app_curr_lock_step_trigger_and_reset_on_stop(void)
     ASSERT_TRUE(Servo_Scope_GetState() == SCOPE_FULL);
 
     /* 停机回 IDLE 必须清零电流指令、电压遥测和 d/q 两轴积分 */
+    g_mock_bsp.auto_adc_on_tick = true;
     g_servo.pwm_enable_cmd = 0U;
     Servo_App_Poll();
     ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE);
@@ -488,8 +498,10 @@ static void test_app_curr_lock_fault_clears_state_and_scope_tracks_fresh_current
     Servo_App_OnAdcIrq();
 
     /* 积累两轴积分并启动阶跃倒计时，随后注入 Break 故障 */
+    g_mock_bsp.auto_adc_on_tick = false;
     g_servo.id_ref_cmd = 1.0f;
     g_servo.iq_ref_cmd = 0.5f;
+    Servo_App_Poll();
     Servo_App_OnAdcIrq();
     g_servo.step_id_target = 1.0f;
     g_servo.step_trigger_cmd = 1U;
@@ -498,19 +510,23 @@ static void test_app_curr_lock_fault_clears_state_and_scope_tracks_fresh_current
     g_mock_bsp.moe_enabled = false;
     Servo_App_OnBreakIrq();
 
-    /* 故障瞬间必须立刻清零电流指令、电压遥测和阶跃状态 */
+    /* 严格单写者边界：Break ISR 只封波、锁故障并置 s_cmd_reset_req（绝不触碰 g_servo.*_cmd）；
+       随后 20 kHz ISR 立即清零输出遥测且不消费旧指令，主循环 Poll 完成最终目标清零与安全零快照发布 */
     ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_FLOAT_NEAR(g_servo.id_ref_cmd, 1.0f, 0.0f);
+    MockBsp_SetPhaseCurrentRaw(2020U, 2062U, 2062U); /* +0.615 A 左右 */
+    Servo_App_OnAdcIrq();
+    ASSERT_TRUE(g_servo.id_meas > 0.5f);
+    ASSERT_FLOAT_NEAR(g_servo.vd_req, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(g_servo.vd_eff, 0.0f, 0.0f);
+    ASSERT_TRUE(g_servo.pi_sat == 0U);
+
+    Servo_App_Poll();
     ASSERT_FLOAT_NEAR(g_servo.id_ref_cmd, 0.0f, 0.0f);
     ASSERT_FLOAT_NEAR(g_servo.iq_ref_cmd, 0.0f, 0.0f);
     ASSERT_FLOAT_NEAR(g_servo.vd_req, 0.0f, 0.0f);
     ASSERT_FLOAT_NEAR(g_servo.vd_eff, 0.0f, 0.0f);
     ASSERT_TRUE(g_servo.pi_sat == 0U);
-
-    /* 故障后录波采样仍应持续更新新鲜电流（不卡在故障前旧值） */
-    MockBsp_SetPhaseCurrentRaw(2020U, 2062U, 2062U); /* +0.615 A 左右 */
-    Servo_App_OnAdcIrq();
-    ASSERT_TRUE(g_servo.id_meas > 0.5f);
-    ASSERT_FLOAT_NEAR(g_servo.vd_eff, 0.0f, 0.0f);
 
     /* 场景 2：ADC 停摆故障（纯慢环 1ms Poll 触发，不再有后续 ADC ISR）同样必须完整清零闭环状态 */
     MockBsp_Reset();
@@ -519,10 +535,12 @@ static void test_app_curr_lock_fault_clears_state_and_scope_tracks_fresh_current
     g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_LOCK;
     g_servo.pwm_enable_cmd = 1U;
     Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
     Servo_App_OnAdcIrq();
 
     g_servo.id_ref_cmd = 1.0f;
     g_servo.iq_ref_cmd = 0.5f;
+    Servo_App_Poll();
     Servo_App_OnAdcIrq();
     g_servo.step_id_target = 1.0f;
     g_servo.step_trigger_cmd = 1U;
@@ -662,12 +680,13 @@ static void test_app_curr_lock_deadtime_comp_duty_shift_and_clamp(void)
                                (uint16_t)(2048U + delta_vw));
     MockBsp_SetVbusVolts(24.0f);
 
-    /* 令 Kp=Ki=0 消除 PI 输出，纯净检验死区前馈对占空比的影响 */
+    /* 令 Kp=Ki=0 消除 PI 输出，纯净检验死区前馈对占空比的影响（每次改指令经 Poll 发布快照） */
     g_servo.curr_kp_cmd = 0.0f;
     g_servo.curr_ki_cmd = 0.0f;
     g_servo.id_ref_cmd = 0.0f;
     g_servo.iq_ref_cmd = 0.0f;
     g_servo.deadtime_v_cmd = 0.24f;
+    Servo_App_Poll();
     /* 即使实测电流存在非零噪声，指令电流为 0 时前馈输出须严格为 0（防零点负阻正反馈自激） */
     Servo_App_OnAdcIrq();
     ASSERT_FLOAT_NEAR(g_mock_bsp.last_duty[0], 0.5f, 1e-5f);
@@ -677,6 +696,7 @@ static void test_app_curr_lock_deadtime_comp_duty_shift_and_clamp(void)
     /* 设定指令电流 id_ref = +0.5 A（ia_ref=+0.5, ib_ref=ic_ref=-0.25，均高于 0.08 A 阈值） */
     g_servo.id_ref_cmd = 0.5f;
     g_servo.deadtime_v_cmd = 0.0f;
+    Servo_App_Poll();
     Servo_App_OnAdcIrq();
     const float base_du = g_mock_bsp.last_duty[0];
     const float base_dv = g_mock_bsp.last_duty[1];
@@ -685,6 +705,7 @@ static void test_app_curr_lock_deadtime_comp_duty_shift_and_clamp(void)
 
     /* 开启单相死区补偿 0.24 V @ 24 V => U 相 +0.01，V/W 相 -0.01 */
     g_servo.deadtime_v_cmd = 0.24f;
+    Servo_App_Poll();
     Servo_App_OnAdcIrq();
     ASSERT_FLOAT_NEAR(g_mock_bsp.last_duty[0] - base_du, 0.01f, 5e-4f);
     ASSERT_FLOAT_NEAR(g_mock_bsp.last_duty[1] - base_dv, -0.01f, 5e-4f);
@@ -692,11 +713,13 @@ static void test_app_curr_lock_deadtime_comp_duty_shift_and_clamp(void)
 
     /* 超限输入 10.0 V 须被硬限幅在 BOARD_DEADTIME_V_MAX (0.50 V => 0.50/24 = 0.020833) */
     g_servo.deadtime_v_cmd = 10.0f;
+    Servo_App_Poll();
     Servo_App_OnAdcIrq();
     ASSERT_FLOAT_NEAR(g_mock_bsp.last_duty[0] - base_du, BOARD_DEADTIME_V_MAX / 24.0f, 5e-4f);
 
     /* NaN / 负值输入回退为关闭补偿 */
     g_servo.deadtime_v_cmd = NAN;
+    Servo_App_Poll();
     Servo_App_OnAdcIrq();
     ASSERT_FLOAT_NEAR(g_mock_bsp.last_duty[0], base_du, 1e-5f);
 }
@@ -1040,6 +1063,544 @@ static void test_app_m41_encoder_telemetry_and_moe_spi_gate(void)
     ASSERT_TRUE(!g_mock_bsp.enc_spi_called_while_moe);
 }
 
+static void test_app_m41_encoder_failure_paths_and_fault_spi_gate(void)
+{
+    /* 1. 编码器初始化失败不得阻断 VF / CURR_LOCK 启动（P0-1 + M4.1 P2 #4） */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_init_ok = false;
+    Servo_App_Init();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE);
+    ASSERT_TRUE(g_servo.enc_init_ok == 0U);
+    ASSERT_TRUE(g_servo.fault_mask == SERVO_FAULT_NONE);
+
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_LOCK;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+    ASSERT_TRUE(g_mock_bsp.enc_spi_read_cnt == 0U);
+
+    /* 2. IDLE 下 SPI 读帧失败累计错误计数；进入 FAULT 后（即使 MOE=0）严禁再读 SPI（M4.1 P2 #3 & #4） */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_ok = false;
+    Servo_App_Init();
+    for (uint32_t ms = 0U; ms < 10U; ms++)
+    {
+        MockBsp_AdvanceMs(1U);
+        Servo_App_Poll();
+    }
+    ASSERT_TRUE(g_servo.enc_spi_ok == 0U);
+    ASSERT_TRUE(g_servo.enc_spi_err_cnt == 1U);
+    const uint32_t reads_before_fault = g_mock_bsp.enc_spi_read_cnt;
+
+    Servo_App_OnBreakIrq();
+    g_mock_bsp.enc_spi_ok = true;
+    for (uint32_t ms = 0U; ms < 25U; ms++)
+    {
+        MockBsp_AdvanceMs(1U);
+        Servo_App_Poll();
+    }
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_TRUE(g_mock_bsp.enc_spi_read_cnt == reads_before_fault);
+}
+
+static void test_app_m42_zero_valid_and_cold_start_seed_gates(void)
+{
+    /* 1. 默认 BOARD_ENC_ZERO_VALID=0 时拒绝 CURR_ROT 开波，但保持 IDLE 允许切回 CURR_LOCK 标定 */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_raw = 0x1234U;
+    Servo_App_Init();
+    ASSERT_TRUE(!Servo_Enc_IsZeroValid());
+
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_ROT;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE);
+    ASSERT_TRUE(g_servo.fault_mask == SERVO_FAULT_NONE);
+    ASSERT_TRUE(!g_mock_bsp.moe_enabled);
+
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_LOCK;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+
+    /* 2. 全 0x0000 与全 0xFFFF 保守拒开闸门均锁存 SERVO_FAULT_ENC_ERR */
+    const uint16_t bad_endpoints[2] = {0x0000U, 0xFFFFU};
+    for (uint32_t c = 0U; c < 2U; c++)
+    {
+        MockBsp_Reset();
+        g_mock_bsp.auto_adc_on_tick = true;
+        g_mock_bsp.enc_spi_raw = bad_endpoints[c];
+        Servo_App_Init();
+        ASSERT_TRUE(Servo_Enc_SetZeroValid(true, 0));
+        g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_ROT;
+        g_servo.pwm_enable_cmd = 1U;
+        Servo_App_Poll();
+        ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+        ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_ENC_ERR);
+        ASSERT_TRUE(!g_mock_bsp.moe_enabled);
+    }
+
+    /* 3. 15 ms 静止窗超差（span > 128 SPI 计数）拒开并锁 SERVO_FAULT_ENC_ERR */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    uint16_t moving_seq[17];
+    for (uint32_t i = 0U; i < 17U; i++)
+    {
+        moving_seq[i] = (uint16_t)(1000U + (i * 20U)); /* span = 300 > 128 */
+    }
+    g_mock_bsp.enc_spi_seq = moving_seq;
+    g_mock_bsp.enc_spi_seq_len = 17U;
+    Servo_App_Init();
+    ASSERT_TRUE(Servo_Enc_SetZeroValid(true, 0));
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_ROT;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_ENC_ERR);
+    ASSERT_TRUE(!g_mock_bsp.moe_enabled);
+
+    /* 4. 最终基准帧偏离均值 > 64 SPI 计数拒开并锁 SERVO_FAULT_ENC_ERR */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    uint16_t final_drift_seq[17];
+    for (uint32_t i = 0U; i < 16U; i++)
+    {
+        final_drift_seq[i] = 4000U;
+    }
+    final_drift_seq[16] = 4065U; /* 偏差 65 > 64 */
+    g_mock_bsp.enc_spi_seq = final_drift_seq;
+    g_mock_bsp.enc_spi_seq_len = 17U;
+    Servo_App_Init();
+    ASSERT_TRUE(Servo_Enc_SetZeroValid(true, 0));
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_ROT;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_ENC_ERR);
+
+    /* 5. 合法跨零 15 ms 序列（1*65520 + 15*16 -> mean=14, span=32, x_final=16 -> seed_abz=1）成功开波 */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    uint16_t good_seq[17];
+    good_seq[0] = 65520U;
+    for (uint32_t i = 1U; i < 17U; i++)
+    {
+        good_seq[i] = 16U;
+    }
+    g_mock_bsp.enc_spi_seq = good_seq;
+    g_mock_bsp.enc_spi_seq_len = 17U;
+    Servo_App_Init();
+    ASSERT_TRUE(Servo_Enc_SetZeroValid(true, 1));
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_ROT;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+    ASSERT_TRUE(g_servo.enc_ready == 1U);
+    ASSERT_TRUE(g_servo.enc_seed_abz == 1U);
+    ASSERT_TRUE(g_servo.enc_seed_span_spi == 32U);
+    ASSERT_TRUE(g_mock_bsp.enc_abz_cnt == 1U);
+    ASSERT_FLOAT_NEAR(g_servo.enc_elec_angle_rad, 0.0f, 1e-5f);
+}
+
+static void test_app_m42_curr_rot_park_iq_and_hot_mode_switch_blocked(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    /* 16*256 = 4096 -> seed_abz = 256；zero_offset = 0 -> 电角度 = 256*4/4096 * 2*pi = pi/2 */
+    g_mock_bsp.enc_spi_raw = (uint16_t)(256U * 16U);
+    Servo_App_Init();
+    ASSERT_TRUE(Servo_Enc_SetZeroValid(true, 0));
+
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_ROT;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+    ASSERT_TRUE(g_servo.accepted_drive_mode == (uint8_t)SERVO_MODE_CURR_ROT);
+
+    /* 运行中热改 drive_mode 必须被忽略，仍锁死在 SERVO_MODE_CURR_ROT */
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_VF;
+    g_servo.curr_kp_cmd = 1.0f;
+    g_servo.curr_ki_cmd = 0.0f;
+    g_servo.iq_limit_cmd = 0.8f;
+    g_servo.iq_ref_cmd = 1.5f; /* 超 0.8 A 限幅 -> 钳位至 +0.8 A */
+    g_servo.deadtime_v_cmd = 0.0f;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.accepted_drive_mode == (uint8_t)SERVO_MODE_CURR_ROT);
+
+    /* 在 theta_e = pi/2 下注入 Ia = +1.0 A, Ib = Ic = -0.5 A（i_alpha = +1.0, i_beta = 0）：
+       Park(pi/2) -> id = +i_beta = 0, iq = -i_alpha = -1.0 A（区别于静止系 iq = 0！） */
+    const uint16_t du = (uint16_t)(1.0f / BOARD_I_PER_LSB + 0.5f);
+    const uint16_t dvw = (uint16_t)(0.5f / BOARD_I_PER_LSB + 0.5f);
+    MockBsp_SetPhaseCurrentRaw((uint16_t)(2048U - du),
+                               (uint16_t)(2048U + dvw),
+                               (uint16_t)(2048U + dvw));
+    Servo_App_OnAdcIrq();
+    ASSERT_FLOAT_NEAR(g_servo.vf_theta_e, 1.5707963f, 1e-4f);
+    ASSERT_FLOAT_NEAR(g_servo.id_meas, 0.0f, 0.05f);
+    ASSERT_TRUE(g_servo.iq_meas < -0.90f); /* 证实经过 Park，绝非静止系 beta=0 */
+    /* iq_ref=0.8, iq_meas≈-1.0 -> vq_req = 1.0*(0.8 - (-1.0)) ≈ +1.8 V */
+    ASSERT_TRUE(g_servo.vd_eff > 1.5f);
+
+    /* 严禁运行中修改电零位 */
+    ASSERT_TRUE(!Servo_Enc_SetZeroValid(true, 100));
+}
+
+static void test_app_m42_jump_overspeed_freeze_and_dt_comp(void)
+{
+    /* 1. 单拍跳变：+64 接受，+65 拒收并立即封波锁 SERVO_FAULT_ENC_ERR（不污染角度） */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_raw = 1600U; /* seed_abz = 100 */
+    Servo_App_Init();
+    ASSERT_TRUE(Servo_Enc_SetZeroValid(true, 100));
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_ROT;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
+
+    g_mock_bsp.enc_abz_cnt = 164U; /* +64 合法 */
+    Servo_App_OnAdcIrq();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+    const float valid_elec = Servo_Enc_GetElecAngle();
+
+    g_mock_bsp.enc_abz_cnt = 229U; /* +65 异常跳变 */
+    Servo_App_OnAdcIrq();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_ENC_ERR);
+    ASSERT_TRUE(!g_mock_bsp.moe_enabled);
+    ASSERT_FLOAT_NEAR(Servo_Enc_GetElecAngle(), valid_elec, 1e-6f);
+
+    /* 2. 超速连续 3 拍触发 + 停机再启动必须清零旧计数 + 漏采 dt_s 精确补偿 */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_raw = 1600U; /* seed_abz = 100 */
+    Servo_App_Init();
+    ASSERT_TRUE(Servo_Enc_SetZeroValid(true, 100));
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_ROT;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
+
+    /* 以每拍 +30 格 = 600 格/ms ≈ 8789 rpm 快速拉高滤波转速，连续 2 拍超 1500 rpm 后立即停机 */
+    uint16_t cnt = 100U;
+    uint32_t overspeed_ms = 0U;
+    for (uint32_t ms = 0U; ms < 20U; ms++)
+    {
+        for (uint32_t k = 0U; k < 20U; k++)
+        {
+            cnt = (uint16_t)(cnt + 30U);
+            g_mock_bsp.enc_abz_cnt = cnt;
+            Servo_App_OnAdcIrq();
+        }
+        ServoEncTelemetry_t t;
+        Servo_Enc_GetTelemetry(&t);
+        if (fabsf(t.speed_rpm) > BOARD_M42_OVERSPEED_RPM)
+        {
+            overspeed_ms++;
+            if (overspeed_ms == 2U)
+            {
+                break;
+            }
+        }
+    }
+    ASSERT_TRUE(overspeed_ms == 2U);
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING); /* 仅 2 拍尚未触发 */
+
+    /* 停机回 IDLE 再重开波：超速计数必须已清零（再超 2 拍仍不触发，第 3 拍才触发） */
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_servo.pwm_enable_cmd = 0U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE);
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+
+    uint32_t post_restart_over = 0U;
+    for (uint32_t ms = 0U; ms < 25U; ms++)
+    {
+        for (uint32_t k = 0U; k < 20U; k++)
+        {
+            cnt = (uint16_t)(cnt + 30U);
+            g_mock_bsp.enc_abz_cnt = cnt;
+            Servo_App_OnAdcIrq();
+        }
+        if (g_servo.state == SERVO_STATE_FAULT)
+        {
+            post_restart_over++;
+            break;
+        }
+        ServoEncTelemetry_t t;
+        Servo_Enc_GetTelemetry(&t);
+        if (fabsf(t.speed_rpm) > BOARD_M42_OVERSPEED_RPM)
+        {
+            post_restart_over++;
+        }
+    }
+    ASSERT_TRUE(post_restart_over == 3U);
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_OVERSPEED);
+    ASSERT_TRUE(!g_mock_bsp.moe_enabled);
+
+    /* 3. 高转矩-零速冻结保护：低需求不误报、中断后清零重计、持续 >= 200 ms 封波锁 ENC_ERR */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_raw = 1600U; /* seed_abz = 100，zero = 100 -> theta_e = 0 */
+    Servo_App_Init();
+    ASSERT_TRUE(Servo_Enc_SetZeroValid(true, 100));
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_ROT;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
+
+    /* 注入旋转系 iq_meas ≈ +0.7 A（theta_e = 0 时 i_beta = (ia + 2*ib)/sqrt(3) = +0.7 A -> ia=0, ib=+0.606 A） */
+    const uint16_t dv_iq = (uint16_t)(0.606f / BOARD_I_PER_LSB + 0.5f);
+    MockBsp_SetPhaseCurrentRaw(2048U, (uint16_t)(2048U - dv_iq), (uint16_t)(2048U + dv_iq));
+
+    /* 3a. 需求 iq_ref = 0.2 A (< 0.48 A 门槛) 持续 250 ms 不得误报 */
+    g_servo.iq_limit_cmd = 0.8f;
+    g_servo.iq_ref_cmd = 0.2f;
+    Servo_App_Poll();
+    for (uint32_t k = 0U; k < 5000U; k++)
+    {
+        Servo_App_OnAdcIrq();
+    }
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+
+    /* 3b. 需求 iq_ref = 0.6 A (> 0.48 A) 持续 190 ms -> 尚未触发；清需求 1 ms 必须清零计时 */
+    g_servo.iq_ref_cmd = 0.6f;
+    Servo_App_Poll();
+    for (uint32_t k = 0U; k < 3800U; k++)
+    {
+        Servo_App_OnAdcIrq();
+    }
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+
+    g_servo.iq_ref_cmd = 0.0f;
+    Servo_App_Poll();
+    for (uint32_t k = 0U; k < 20U; k++)
+    {
+        Servo_App_OnAdcIrq();
+    }
+
+    /* 3c. 重新拉高需求 0.6 A 跑 190 ms 仍不得触发，再跑 15 ms (>= 200 ms) 必须封波锁 ENC_ERR */
+    g_servo.iq_ref_cmd = 0.6f;
+    Servo_App_Poll();
+    for (uint32_t k = 0U; k < 3800U; k++)
+    {
+        Servo_App_OnAdcIrq();
+    }
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+
+    for (uint32_t k = 0U; k < 300U; k++)
+    {
+        Servo_App_OnAdcIrq();
+    }
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_ENC_ERR);
+    ASSERT_TRUE(!g_mock_bsp.moe_enabled);
+
+    /* 4. 漏采 dt_s 补偿：第 20 拍漏采后第 21 拍以 dt_s = 1.05 ms 算速（零 5% 比例误差） */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_raw = 1600U;
+    Servo_App_Init();
+    ASSERT_TRUE(Servo_Enc_SetZeroValid(true, 100));
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_ROT;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
+
+    uint16_t raw = 100U;
+    for (uint32_t k = 1U; k <= 21U; k++)
+    {
+        raw = (uint16_t)(raw + 2U); /* 恒定每拍 +2 格 = 40000 格/s = 585.9375 rpm */
+        g_mock_bsp.enc_abz_cnt = raw;
+        g_mock_bsp.read_injected_ok = (k != 20U);
+        Servo_App_OnAdcIrq();
+    }
+    g_mock_bsp.read_injected_ok = true;
+    ServoEncTelemetry_t t_dt;
+    Servo_Enc_GetTelemetry(&t_dt);
+    /* 21 拍总增量 42 格 / (4096 * 0.00105 s) * 60 = 585.9375 rpm（若按错 1 ms 会算成 615.23 rpm） */
+    ASSERT_FLOAT_NEAR(t_dt.speed_raw_rpm, 585.9375f, 1.0f);
+}
+
+static void test_app_m42_p1_cold_start_highres_window_and_non_burst_spacing(void)
+{
+    /* 1. 验证首帧在毫秒末尾启动、且第 5 帧出现 3 ms 延迟时：
+          每相邻两帧真实间隔仍严格 >= 1.000 ms（绝不连续补读），且首末真实跨度 >= 15.000 ms */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_raw = 0x2000U;
+    Servo_App_Init();
+    ASSERT_TRUE(Servo_Enc_SetZeroValid(true, 0));
+
+    g_mock_bsp.enc_spi_read_cnt = 0U;
+    g_mock_bsp.enc_spi_ts_cnt = 0U;
+    g_mock_bsp.enc_cycles = 168300U; /* 模拟 0.99 ms 处于毫秒区间末尾 */
+    g_mock_bsp.enc_spi_delay_after_idx = 5U;
+    g_mock_bsp.enc_spi_delay_cycles = 3U * BOARD_ENC_CYCLES_PER_MS; /* 第 5 帧后模拟 3 ms 延迟 */
+
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_ROT;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+    ASSERT_TRUE(g_mock_bsp.enc_spi_ts_cnt == 17U);
+
+    for (uint32_t i = 1U; i < 16U; i++)
+    {
+        const uint32_t dt_cyc = (uint32_t)(g_mock_bsp.enc_spi_timestamps[i] -
+                                           g_mock_bsp.enc_spi_timestamps[i - 1U]);
+        ASSERT_TRUE(dt_cyc >= BOARD_ENC_CYCLES_PER_MS);
+    }
+    const uint32_t total_cyc = (uint32_t)(g_mock_bsp.enc_spi_timestamps[15] -
+                                          g_mock_bsp.enc_spi_timestamps[0]);
+    ASSERT_TRUE(total_cyc >= (15U * BOARD_ENC_CYCLES_PER_MS));
+
+    /* 2a. 验证冷启动开始前 DWT 已停摆：BSP_Encoder_ReadSpiRaw 必须立刻有界退出失败并锁 ENC_ERR */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_raw = 0x2000U;
+    Servo_App_Init();
+    ASSERT_TRUE(Servo_Enc_SetZeroValid(true, 0));
+    g_mock_bsp.enc_cycles_frozen = true;
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_ROT;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_ENC_ERR);
+    ASSERT_TRUE(g_servo.enc_spi_err_cnt >= 1U);
+    ASSERT_TRUE(!g_mock_bsp.moe_enabled);
+
+    /* 2b. 验证首帧读完后、帧间等待期间 DWT 停摆：外层 tick 超时兜底安全退出并锁 ENC_ERR */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_raw = 0x2000U;
+    Servo_App_Init();
+    ASSERT_TRUE(Servo_Enc_SetZeroValid(true, 0));
+    g_mock_bsp.enc_freeze_after_spi_reads = 1U;
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_ROT;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+    ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_ENC_ERR);
+    ASSERT_TRUE(!g_mock_bsp.moe_enabled);
+}
+
+static void test_app_m42_p1_moving_idle_to_running_first_speed_accurate(void)
+{
+    /* Codex P1-2 精确回归：IDLE 运动 19 拍后切入 RUNNING 继续以 +1 格/拍 (292.97 rpm) 运动，
+       首个 1 kHz 测速结果必须精确等于 292.97 rpm，绝不能翻倍为 571.29 rpm */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_raw = 1600U; /* seed_abz = 100 */
+    Servo_App_Init();
+    ASSERT_TRUE(Servo_Enc_SetZeroValid(true, 100));
+
+    /* 首次切入 CURR_ROT 完成冷启动种子，随后立刻停回 IDLE */
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_ROT;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+    g_servo.pwm_enable_cmd = 0U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE);
+    g_mock_bsp.auto_adc_on_tick = false;
+
+    /* 在 IDLE 下以恒定 +1 格/拍 (292.96875 rpm) 连续转动 39 拍（超过 1 个完整窗口 + 19 拍余量），
+       然后带速重新开波进入 RUNNING（含 precheck 期间持续按 +1 格/拍转动），
+       直接断言开波后每一拍（含首个 1 kHz 窗口）实测转速均精确为 292.96875 rpm，绝不翻倍为 571.29 rpm */
+    uint16_t cnt = 100U;
+    g_mock_bsp.enc_abz_cnt = cnt;
+    for (uint32_t k = 0U; k < 39U; k++)
+    {
+        cnt = (uint16_t)(cnt + 1U);
+        g_mock_bsp.enc_abz_cnt = cnt;
+        Servo_App_OnAdcIrq();
+    }
+    ServoEncTelemetry_t t_check;
+    Servo_Enc_GetTelemetry(&t_check);
+    ASSERT_FLOAT_NEAR(t_check.speed_raw_rpm, 292.96875f, 0.5f);
+
+    /* 带速重新使能进入 RUNNING：开启 enc_abz_step_per_adc = +1 保证 precheck 期间转轴匀速不顿挫 */
+    g_mock_bsp.enc_abz_step_per_adc = 1;
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
+    g_mock_bsp.enc_abz_step_per_adc = 0;
+    cnt = g_mock_bsp.enc_abz_cnt;
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+
+    /* 在 RUNNING 下继续以恒定 +1 格/拍推进 40 拍：首个与后续每个 1 kHz 更新窗口必须严格保持 292.96875 rpm */
+    for (uint32_t k = 0U; k < 40U; k++)
+    {
+        cnt = (uint16_t)(cnt + 1U);
+        g_mock_bsp.enc_abz_cnt = cnt;
+        Servo_App_OnAdcIrq();
+        Servo_Enc_GetTelemetry(&t_check);
+        ASSERT_FLOAT_NEAR(t_check.speed_raw_rpm, 292.96875f, 0.5f);
+    }
+}
+
+static void test_app_m42_p1_step_rejected_during_fra_stays_zero_after_done(void)
+{
+    /* Codex P1-3 精确回归：FRA 运行期间触发阶跃必须被互斥拒绝，FRA 完成后后续多拍保持严格 0 参考 */
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+    g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_LOCK;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+
+    g_servo.curr_kp_cmd = 1.0f;
+    g_servo.curr_ki_cmd = 0.0f;
+    g_servo.fra_cmd = 1U;
+    Servo_App_Poll();
+
+    /* FRA 运行中尝试触发 +1.0 A 阶跃：必须被拒绝，不得激活阶跃覆写 */
+    for (uint32_t i = 0U; i < 10U; i++)
+    {
+        Servo_App_OnAdcIrq();
+    }
+    g_servo.step_id_target = 1.0f;
+    g_servo.step_trigger_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.step_trigger_cmd == 0U);
+
+    /* 跑完剩余全部 FRA 拍直至 DONE */
+    uint32_t guard = 0U;
+    while ((g_servo.fra_state != 2U) && (guard < 25000U))
+    {
+        Servo_App_OnAdcIrq();
+        guard++;
+        if ((guard % 200U) == 0U)
+        {
+            MockBsp_AdvanceMs(1U);
+            Servo_App_Poll();
+        }
+    }
+    MockBsp_AdvanceMs(1U);
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.fra_state == 2U);
+
+    /* FRA 完成后继续运行 50 拍：严禁复活旧阶跃 +1.0 A，必须保持 0 V / 0 A */
+    for (uint32_t i = 0U; i < 50U; i++)
+    {
+        Servo_App_OnAdcIrq();
+        ASSERT_FLOAT_NEAR(g_servo.vd_req, 0.0f, 1e-6f);
+        ASSERT_FLOAT_NEAR(g_servo.vd_eff, 0.0f, 1e-6f);
+        ASSERT_FLOAT_NEAR(g_servo.id_ref_cmd, 0.0f, 1e-6f);
+    }
+}
+
 int main(void)
 {
     RUN_TEST(test_board_cfg_static_invariants);
@@ -1064,6 +1625,13 @@ int main(void)
     RUN_TEST(test_app_fra_aborts_on_adc_miss_and_timing_overrun);
     RUN_TEST(test_app_fra_break_preempt_on_last_tick_cannot_export_done);
     RUN_TEST(test_app_m41_encoder_telemetry_and_moe_spi_gate);
+    RUN_TEST(test_app_m41_encoder_failure_paths_and_fault_spi_gate);
+    RUN_TEST(test_app_m42_zero_valid_and_cold_start_seed_gates);
+    RUN_TEST(test_app_m42_curr_rot_park_iq_and_hot_mode_switch_blocked);
+    RUN_TEST(test_app_m42_jump_overspeed_freeze_and_dt_comp);
+    RUN_TEST(test_app_m42_p1_cold_start_highres_window_and_non_burst_spacing);
+    RUN_TEST(test_app_m42_p1_moving_idle_to_running_first_speed_accurate);
+    RUN_TEST(test_app_m42_p1_step_rejected_during_fra_stays_zero_after_done);
 
     TEST_SUMMARY();
 }

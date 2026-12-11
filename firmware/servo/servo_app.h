@@ -17,7 +17,8 @@ typedef enum
 {
     SERVO_MODE_VF = 0,     /* VF 开环旋转矢量 */
     SERVO_MODE_STATIC_VEC, /* 门禁 1：静态固定矢量（Vd @ static_theta） */
-    SERVO_MODE_CURR_LOCK   /* M3.1-B：锁轴固定电角度（theta_e=0）电流闭环 */
+    SERVO_MODE_CURR_LOCK,  /* M3.1-B：锁轴固定电角度（theta_e=0）电流闭环 */
+    SERVO_MODE_CURR_ROT    /* M4.2：有感低速旋转电流闭环（Id=0，手控小 Iq） */
 } ServoDriveMode_t;
 
 typedef struct
@@ -39,11 +40,11 @@ typedef struct
     volatile float duty[3];         /* 当前三相占空比 [0]=U, [1]=V, [2]=W */
 
     /* M3.0 控制、时序基线与录波遥测 */
-    volatile uint8_t pwm_enable_cmd;        /* Live Watch：默认 0（安全封波 IDLE）；置 1 执行预检并安全开波 */
-    volatile uint8_t scope_cmd;             /* Live Watch：1=Arm 录波，2=安全态导出 CSV（执行后清 0） */
-    volatile uint8_t drive_mode;            /* 0=VF，1=STATIC_VEC，2=CURR_LOCK */
-    volatile float static_vd_cmd;           /* 静态固定矢量 Vd (V)，硬限幅 [0, BOARD_STATIC_MAX_V] */
-    volatile float static_theta_cmd;        /* 静态固定矢量电角度 (rad)，如 0 / 2.094 / 4.189 */
+    volatile uint8_t pwm_enable_cmd; /* Live Watch：默认 0（安全封波 IDLE）；置 1 执行预检并安全开波 */
+    volatile uint8_t scope_cmd;      /* Live Watch：1=Arm 录波，2=安全态导出 CSV（执行后清 0） */
+    volatile uint8_t drive_mode;     /* 0=VF，1=STATIC_VEC，2=CURR_LOCK */
+    volatile float static_vd_cmd;    /* 静态固定矢量 Vd (V)，硬限幅 [0, BOARD_STATIC_MAX_V] */
+    volatile float static_theta_cmd; /* 静态固定矢量电角度 (rad)，如 0 / 2.094 / 4.189 */
 
     /* M3.1-B 锁轴电流环调试指令与遥测（theta_e = 0 静止坐标系） */
     volatile float curr_kp_cmd;             /* 电流环比例增益 (V/A)，默认 BOARD_CURR_KP_DEFAULT */
@@ -69,23 +70,34 @@ typedef struct
     volatile float timing_max_us;           /* 峰值耗时 (us)，1 ms 慢环换算 */
 
     /* 主栈运行期高水位遥测（基于启动 0xA5A5A5A5 染色，1 ms 慢环刷新） */
-    volatile uint32_t stack_size_bytes;     /* 主栈总容量 (B)，默认 2048 B */
-    volatile uint32_t stack_peak_bytes;     /* 运行期历史峰值已用栈深 (B) */
-    volatile float stack_peak_pct;          /* 历史峰值栈占用率 (%)，验收红线 < 60% */
+    volatile uint32_t stack_size_bytes; /* 主栈总容量 (B)，默认 2048 B */
+    volatile uint32_t stack_peak_bytes; /* 运行期历史峰值已用栈深 (B) */
+    volatile float stack_peak_pct;      /* 历史峰值栈占用率 (%)，验收红线 < 60% */
 
     /* 电流环片内正交锁相扫频 FRA 指令与遥测（1=启动 50~2000 Hz 扫频，2=安全封波态导出 CSV） */
-    volatile uint8_t fra_cmd;               /* Live Watch：1=启动自动扫频，2=导出 FRA CSV（执行后清 0） */
-    volatile uint8_t fra_state;             /* 扫频状态镜像：0=IDLE，1=RUNNING，2=DONE */
-    volatile uint8_t fra_progress;          /* 已完成频点数（0..14） */
-    volatile uint8_t fra_export_ok;         /* 最近一次 FRA CSV 导出结果（1=成功，0=失败/未导出） */
+    volatile uint8_t fra_cmd;       /* Live Watch：1=启动自动扫频，2=导出 FRA CSV（执行后清 0） */
+    volatile uint8_t fra_state;     /* 扫频状态镜像：0=IDLE，1=RUNNING，2=DONE */
+    volatile uint8_t fra_progress;  /* 已完成频点数（0..14） */
+    volatile uint8_t fra_export_ok; /* 最近一次 FRA CSV 导出结果（1=成功，0=失败/未导出） */
 
     /* M4.1 编码器外设与方向验证遥测（SPI 仅在 MOE=0 慢环采样，绝不进 20 kHz ISR） */
-    volatile uint8_t enc_init_ok;           /* 编码器外设初始化就绪（1=TIM4/SPI1/UCPD_DBDIS 正常） */
-    volatile uint16_t enc_abz_cnt;          /* TIM4->CNT 实时 16 位 ABZ 计数（0..65535，4096 CPR） */
-    volatile uint8_t enc_z_pin;             /* PB8 Z 相实时电平（0/1） */
-    volatile uint16_t enc_spi_raw;          /* 最近一次 KTH7823 SPI1 Mode 3 原始 16 位角（MOE=0 更新） */
-    volatile uint8_t enc_spi_ok;            /* 最近一次 SPI1 读帧是否成功（1=成功，0=失败/未读） */
-    volatile uint32_t enc_spi_err_cnt;      /* SPI1 读帧超时/失败累计次数 */
+    volatile uint8_t enc_init_ok;      /* 编码器外设初始化就绪（1=TIM4/SPI1/UCPD_DBDIS 正常） */
+    volatile uint16_t enc_abz_cnt;     /* TIM4->CNT 实时 16 位 ABZ 计数（0..65535，4096 CPR） */
+    volatile uint8_t enc_z_pin;        /* PB8 Z 相实时电平（0/1） */
+    volatile uint16_t enc_spi_raw;     /* 最近一次 KTH7823 SPI1 Mode 3 原始 16 位角（MOE=0 更新） */
+    volatile uint8_t enc_spi_ok;       /* 最近一次 SPI1 读帧是否成功（1=成功，0=失败/未读） */
+    volatile uint32_t enc_spi_err_cnt; /* SPI1 读帧超时/失败累计次数 */
+
+    /* M4.2 冷启动种子、实时角度/测速与有感旋转模式遥测 */
+    volatile uint8_t enc_ready;           /* 1=15 ms SPI 种子通过且 FOC_Encoder 就绪 */
+    volatile uint16_t enc_seed_abz;       /* 冷启动写入 TIM4->CNT 的原始 ABZ 种子 (0..4095) */
+    volatile uint32_t enc_seed_span_spi;  /* 冷启动 16 帧展开跨度（SPI 原始码） */
+    volatile float enc_mech_angle_rad;    /* 当前机械角度 [0, 2*pi) (rad) */
+    volatile float enc_elec_angle_rad;    /* 当前电角度 [0, 2*pi) (rad) */
+    volatile float enc_speed_raw_rpm;     /* 1 kHz 未滤波原始转速 (rpm) */
+    volatile float enc_speed_rpm;         /* 1 kHz 低通滤波后转速 (rpm) */
+    volatile float iq_limit_cmd;          /* 旋转模式 Iq 限幅 (A)，默认 BOARD_M42_IQ_LIMIT_A */
+    volatile uint8_t accepted_drive_mode; /* RUNNING 期间锁存生效的模式（禁止运行中热切） */
 } ServoTelemetry_t;
 
 extern ServoTelemetry_t g_servo;

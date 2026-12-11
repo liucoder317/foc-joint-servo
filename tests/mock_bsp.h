@@ -57,11 +57,23 @@ typedef struct
 
     bool enc_init_ok;
     uint16_t enc_abz_cnt;
+    int16_t enc_abz_step_per_adc;
     bool enc_z_pin;
     bool enc_spi_ok;
     uint16_t enc_spi_raw;
+    const uint16_t *enc_spi_seq;
+    uint32_t enc_spi_seq_len;
+    uint32_t enc_spi_seq_idx;
     uint32_t enc_spi_read_cnt;
     bool enc_spi_called_while_moe;
+    uint32_t enc_cycles;
+    uint32_t enc_cycles_step_on_read;
+    bool enc_cycles_frozen;
+    uint32_t enc_freeze_after_spi_reads;
+    uint32_t enc_spi_delay_after_idx;
+    uint32_t enc_spi_delay_cycles;
+    uint32_t enc_spi_timestamps[32];
+    uint32_t enc_spi_ts_cnt;
 
     char uart_buf[MOCK_UART_BUF_SIZE];
     uint32_t uart_len;

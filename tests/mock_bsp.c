@@ -197,7 +197,15 @@ uint32_t BSP_Power_GetTickMs(void)
         s_in_get_tick = true;
         if (g_mock_bsp.auto_adc_on_tick)
         {
+            if (g_mock_bsp.enc_abz_step_per_adc != 0)
+            {
+                g_mock_bsp.enc_abz_cnt = (uint16_t)(g_mock_bsp.enc_abz_cnt + (uint16_t)g_mock_bsp.enc_abz_step_per_adc);
+            }
             Servo_App_OnAdcIrq();
+            if (!g_mock_bsp.enc_cycles_frozen)
+            {
+                g_mock_bsp.enc_cycles += (BOARD_ENC_CYCLES_PER_MS / 20U);
+            }
             s_auto_adc_subtick++;
             if ((s_auto_adc_subtick % 20U) == 0U)
             {
@@ -375,10 +383,47 @@ bool BSP_Encoder_ReadSpiRaw(uint16_t *out_raw, uint32_t timeout_us)
     {
         g_mock_bsp.enc_spi_called_while_moe = true;
     }
-    if (!g_mock_bsp.enc_spi_ok || (out_raw == NULL))
+    if (!g_mock_bsp.enc_spi_ok || g_mock_bsp.enc_cycles_frozen || (out_raw == NULL))
     {
         return false;
     }
-    *out_raw = g_mock_bsp.enc_spi_raw;
+    if ((g_mock_bsp.enc_spi_seq != NULL) && (g_mock_bsp.enc_spi_seq_idx < g_mock_bsp.enc_spi_seq_len))
+    {
+        *out_raw = g_mock_bsp.enc_spi_seq[g_mock_bsp.enc_spi_seq_idx++];
+    }
+    else
+    {
+        *out_raw = g_mock_bsp.enc_spi_raw;
+    }
+    if (g_mock_bsp.enc_spi_ts_cnt < 32U)
+    {
+        g_mock_bsp.enc_spi_timestamps[g_mock_bsp.enc_spi_ts_cnt++] = g_mock_bsp.enc_cycles;
+    }
+    if ((g_mock_bsp.enc_spi_delay_cycles > 0U) &&
+        (g_mock_bsp.enc_spi_read_cnt == g_mock_bsp.enc_spi_delay_after_idx))
+    {
+        g_mock_bsp.enc_cycles += g_mock_bsp.enc_spi_delay_cycles;
+    }
+    if ((g_mock_bsp.enc_freeze_after_spi_reads > 0U) &&
+        (g_mock_bsp.enc_spi_read_cnt >= g_mock_bsp.enc_freeze_after_spi_reads))
+    {
+        g_mock_bsp.enc_cycles_frozen = true;
+    }
     return true;
+}
+
+uint32_t BSP_Encoder_GetCycles(void)
+{
+    if (!g_mock_bsp.enc_cycles_frozen)
+    {
+        if (g_mock_bsp.enc_cycles_step_on_read > 0U)
+        {
+            g_mock_bsp.enc_cycles += g_mock_bsp.enc_cycles_step_on_read;
+        }
+        else if (g_mock_bsp.auto_adc_on_tick)
+        {
+            (void)BSP_Power_GetTickMs();
+        }
+    }
+    return g_mock_bsp.enc_cycles;
 }

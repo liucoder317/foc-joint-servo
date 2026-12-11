@@ -1527,6 +1527,11 @@
               <FileType>1</FileType>
               <FilePath>..\servo\servo_scope.c</FilePath>
             </File>
+            <File>
+              <FileName>servo_enc.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\servo\servo_enc.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -1571,6 +1576,11 @@
               <FileName>foc_fra.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\foc\foc_fra.c</FilePath>
+            </File>
+            <File>
+              <FileName>foc_encoder.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\foc\foc_encoder.c</FilePath>
             </File>
           </Files>
         </Group>

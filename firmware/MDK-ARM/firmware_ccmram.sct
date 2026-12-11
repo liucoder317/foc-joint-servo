@@ -13,7 +13,7 @@ LR_IROM1 0x08000000 0x00020000  {    ; Load Region: 128 KB Flash
    .ANY (+XO)
   }
 
-  ER_CCMRAM 0x10000000 0x00002800  { ; 10 KB Zero-Wait-State CCMSRAM
+  ER_CCMRAM 0x10000000 0x00002800  { ; 10 KB Zero-Wait-State CCMSRAM (LTO inlines Servo_Enc_StepFast into Servo_App_OnAdcIrq)
    * (.text.TIM1_BRK_TIM15_IRQHandler)
    * (.text.ADC1_2_IRQHandler)
    * (.text.Servo_App_OnAdcIrq)

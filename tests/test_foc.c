@@ -1032,6 +1032,173 @@ static void test_fra_pure_delay_and_invalid_guards(void)
     ASSERT_FLOAT_NEAR(after_ref, 0.0f, 0.0f);
 }
 
+static void test_encoder_set_zero_offset_dir_contract_and_guards(void)
+{
+    /* 1. dir = +1：seed = 256, offset = 256 -> 机械角与电角度严格归零，多圈回绕无漂移 */
+    FocEncoder_t enc_pos;
+    const FocEncoderCfg_t cfg_pos = {
+        .cpr = 4096U,
+        .pole_pairs = 4U,
+        .dir = 1,
+        .speed_lpf_alpha = 0.20f
+    };
+    ASSERT_TRUE(FOC_Encoder_Init(&enc_pos, &cfg_pos, 256U));
+    ASSERT_TRUE(FOC_Encoder_SetZeroOffset(&enc_pos, 256));
+    ASSERT_FLOAT_NEAR(enc_pos.mech_angle_rad, 0.0f, 1e-6f);
+    ASSERT_FLOAT_NEAR(enc_pos.elec_angle_rad, 0.0f, 1e-6f);
+
+    /* 连续正转 16 圈 + 256 格（跨越 65535->0 回绕），电角度应精准回到 pi/2 */
+    uint16_t raw = 256U;
+    for (uint32_t i = 0U; i < 1024U; i++)
+    {
+        raw = (uint16_t)(raw + 64U);
+        ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc_pos, raw));
+    }
+    ASSERT_FLOAT_NEAR(enc_pos.mech_angle_rad, 0.0f, 1e-5f);
+    ASSERT_FLOAT_NEAR(enc_pos.elec_angle_rad, 0.0f, 1e-5f);
+    raw = (uint16_t)(raw + 256U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc_pos, raw));
+    ASSERT_FLOAT_NEAR(enc_pos.elec_angle_rad, 0.5f * TEST_PI, 1e-5f);
+
+    /* 2. dir = -1 坐标契约反例：seed = 256, offset = mod(-256, 4096) = 3840 -> 严格 0 rad */
+    FocEncoder_t enc_neg;
+    const FocEncoderCfg_t cfg_neg = {
+        .cpr = 4096U,
+        .pole_pairs = 4U,
+        .dir = -1,
+        .speed_lpf_alpha = 0.20f
+    };
+    ASSERT_TRUE(FOC_Encoder_Init(&enc_neg, &cfg_neg, 256U));
+    ASSERT_TRUE(FOC_Encoder_SetZeroOffset(&enc_neg, 3840));
+    ASSERT_FLOAT_NEAR(enc_neg.mech_angle_rad, 0.0f, 1e-6f);
+    ASSERT_FLOAT_NEAR(enc_neg.elec_angle_rad, 0.0f, 1e-6f);
+
+    /* 3. 非法入参拒绝且保留原偏移与角度 */
+    FocEncoder_t uninit_enc = {0};
+    ASSERT_TRUE(!FOC_Encoder_SetZeroOffset(NULL, 0));
+    ASSERT_TRUE(!FOC_Encoder_SetZeroOffset(&uninit_enc, 0));
+    ASSERT_TRUE(!FOC_Encoder_SetZeroOffset(&enc_neg, -1));
+    ASSERT_TRUE(!FOC_Encoder_SetZeroOffset(&enc_neg, 4096));
+    ASSERT_TRUE(enc_neg.zero_offset_counts == 3840);
+    ASSERT_FLOAT_NEAR(enc_neg.elec_angle_rad, 0.0f, 1e-6f);
+}
+
+static void test_encoder_update_angle_checked_rejects_jump_without_corrupting(void)
+{
+    FocEncoder_t enc;
+    const FocEncoderCfg_t cfg = {
+        .cpr = 4096U,
+        .pole_pairs = 4U,
+        .dir = 1,
+        .speed_lpf_alpha = 0.20f
+    };
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg, 65530U));
+    ASSERT_TRUE(FOC_Encoder_SetZeroOffset(&enc, 0));
+
+    /* 1. 合法跨零与恰好等于阈值 +-64 均正常落账 */
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleChecked(&enc, 10U, 64U)); /* +16 跨 65535->0 */
+    ASSERT_TRUE(enc.last_raw_cnt == 10U);
+    ASSERT_TRUE(enc.total_counts == (int64_t)(65530 + 16));
+
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleChecked(&enc, 74U, 64U)); /* +64 */
+    ASSERT_TRUE(enc.total_counts == (int64_t)(65530 + 80));
+
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleChecked(&enc, 10U, 64U)); /* -64 */
+    ASSERT_TRUE(enc.total_counts == (int64_t)(65530 + 16));
+
+    /* 2. 单拍 +65 / -65 / -32768 均拒收且不污染状态 */
+    const uint16_t saved_raw = enc.last_raw_cnt;
+    const int64_t saved_total = enc.total_counts;
+    const float saved_mech = enc.mech_angle_rad;
+    const float saved_elec = enc.elec_angle_rad;
+
+    ASSERT_TRUE(!FOC_Encoder_UpdateAngleChecked(&enc, 75U, 64U));
+    ASSERT_TRUE(!FOC_Encoder_UpdateAngleChecked(&enc, (uint16_t)(10U - 65U), 64U));
+    ASSERT_TRUE(!FOC_Encoder_UpdateAngleChecked(&enc, (uint16_t)(10U ^ 0x8000U), 64U));
+    ASSERT_TRUE(!FOC_Encoder_UpdateAngleChecked(&enc, 12U, 0U));
+    ASSERT_TRUE(!FOC_Encoder_UpdateAngleChecked(&enc, 12U, 32768U));
+    ASSERT_TRUE(!FOC_Encoder_UpdateAngleChecked(NULL, 12U, 64U));
+
+    ASSERT_TRUE(enc.last_raw_cnt == saved_raw);
+    ASSERT_TRUE(enc.total_counts == saved_total);
+    ASSERT_FLOAT_NEAR(enc.mech_angle_rad, saved_mech, 0.0f);
+    ASSERT_FLOAT_NEAR(enc.elec_angle_rad, saved_elec, 0.0f);
+}
+
+static void test_encoder_circular_mean_wraparound_and_guards(void)
+{
+    /* 1. 方案必测反例：1*65520 + 15*16 -> mean = 14（拒绝算术平均 4110），span = 32 */
+    uint16_t samples_a[16];
+    samples_a[0] = 65520U;
+    for (uint32_t i = 1U; i < 16U; i++)
+    {
+        samples_a[i] = 16U;
+    }
+    uint16_t mean = 0U;
+    uint32_t span = 0U;
+    ASSERT_TRUE(FOC_Encoder_CircularMean(samples_a, 16U, 65536U, &mean, &span));
+    ASSERT_TRUE(mean == 14U);
+    ASSERT_TRUE(span == 32U);
+
+    /* 2. 首帧换到 16（测试负数平均偏移对称四舍五入），结果仍为 mean = 14, span = 32 */
+    uint16_t samples_b[16];
+    for (uint32_t i = 0U; i < 15U; i++)
+    {
+        samples_b[i] = 16U;
+    }
+    samples_b[15] = 65520U;
+    ASSERT_TRUE(FOC_Encoder_CircularMean(samples_b, 16U, 65536U, &mean, &span));
+    ASSERT_TRUE(mean == 14U);
+    ASSERT_TRUE(span == 32U);
+
+    /* 3. 正反双向跨零中点合并（65536 与 4096 模数，含 out_span = NULL） */
+    const uint16_t bi_spi[2] = {65500U, 36U};
+    ASSERT_TRUE(FOC_Encoder_CircularMean(bi_spi, 2U, 65536U, &mean, &span));
+    ASSERT_TRUE(mean == 0U);
+    ASSERT_TRUE(span == 72U);
+
+    const uint16_t bi_abz[2] = {4080U, 16U};
+    ASSERT_TRUE(FOC_Encoder_CircularMean(bi_abz, 2U, 4096U, &mean, NULL));
+    ASSERT_TRUE(mean == 0U);
+
+    /* 4. 非法入参与样本越界守卫 */
+    const uint16_t bad_abz[2] = {10U, 4096U};
+    ASSERT_TRUE(!FOC_Encoder_CircularMean(NULL, 2U, 65536U, &mean, &span));
+    ASSERT_TRUE(!FOC_Encoder_CircularMean(bi_spi, 0U, 65536U, &mean, &span));
+    ASSERT_TRUE(!FOC_Encoder_CircularMean(bi_spi, 2U, 65536U, NULL, &span));
+    ASSERT_TRUE(!FOC_Encoder_CircularMean(bi_spi, 2U, 4095U, &mean, &span));
+    ASSERT_TRUE(!FOC_Encoder_CircularMean(bi_spi, 2U, 65538U, &mean, &span));
+    ASSERT_TRUE(!FOC_Encoder_CircularMean(bad_abz, 2U, 4096U, &mean, &span));
+}
+
+static void test_encoder_crc4_itu_and_rotating_deadtime_signs(void)
+{
+    /* 1. KTH7823 规格书 §3.6 原厂校验向量 + 高 4 位掩码 + M4.1 实板排除校验 */
+    ASSERT_TRUE(FOC_Encoder_Crc4Itu(0x0FFU) == 0x2U);
+    ASSERT_TRUE(FOC_Encoder_Crc4Itu(0x3EBU) == 0x7U);
+    ASSERT_TRUE(FOC_Encoder_Crc4Itu(0xF3EBU) == 0x7U);
+    ASSERT_TRUE(FOC_Encoder_Crc4Itu(0x3C8U) == 0xDU);
+    ASSERT_TRUE(FOC_Encoder_Crc4Itu(0x774U) == 0x2U);
+
+    /* 2. 旋转态死区前馈参考电流三相符号（Iq = +1.0 A, Id = 0 于 theta_e = 0 / pi/2 / pi） */
+    const FocDQ_t iq_ref = {0.0f, 1.0f};
+    const float angles[3] = {0.0f, 0.5f * TEST_PI, TEST_PI};
+    const float exp_a[3] = {0.0f, -1.0f, 0.0f};
+    const float exp_b[3] = {TEST_SQRT3_DIV2, 0.5f, -TEST_SQRT3_DIV2};
+    const float exp_c[3] = {-TEST_SQRT3_DIV2, 0.5f, TEST_SQRT3_DIV2};
+
+    for (uint32_t i = 0U; i < 3U; i++)
+    {
+        const FocAlphaBeta_t i_ab = FOC_InvPark(iq_ref, FOC_SinCos(angles[i]));
+        const float ia = i_ab.alpha;
+        const float ib = (-0.5f * i_ab.alpha) + (TEST_SQRT3_DIV2 * i_ab.beta);
+        const float ic = (-0.5f * i_ab.alpha) - (TEST_SQRT3_DIV2 * i_ab.beta);
+        ASSERT_FLOAT_NEAR(ia, exp_a[i], 1e-4f);
+        ASSERT_FLOAT_NEAR(ib, exp_b[i], 1e-4f);
+        ASSERT_FLOAT_NEAR(ic, exp_c[i], 1e-4f);
+    }
+}
+
 int main(int argc, char **argv)
 {
     RUN_TEST(test_clarke_known_points);
@@ -1055,6 +1222,10 @@ int main(int argc, char **argv)
     RUN_TEST(test_encoder_wraparound_dir_and_zero_align);
     RUN_TEST(test_encoder_speed_m_method_and_lpf);
     RUN_TEST(test_encoder_invalid_inputs_preserve_state);
+    RUN_TEST(test_encoder_set_zero_offset_dir_contract_and_guards);
+    RUN_TEST(test_encoder_update_angle_checked_rejects_jump_without_corrupting);
+    RUN_TEST(test_encoder_circular_mean_wraparound_and_guards);
+    RUN_TEST(test_encoder_crc4_itu_and_rotating_deadtime_signs);
     RUN_TEST(test_speed_pi_linear_and_reset);
     RUN_TEST(test_speed_pi_clamp_and_anti_windup);
     RUN_TEST(test_speed_pi_invalid_inputs_preserve_state);

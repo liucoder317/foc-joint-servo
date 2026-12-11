@@ -47,22 +47,22 @@
 #define BOARD_SCOPE_FRAMES (256U)        /* 256 帧 @20 khz = 12.8ms*/
 
 /* 锁轴电流环实测辨识默认参数（500 Hz 带宽：实测 L_eff ≈ 350 uH, R_eff = 0.317 Ohm）与调试安全限幅 */
-#define BOARD_CURR_KP_DEFAULT (1.15f)         /* 实板积分辨识 L_eff ≈ 350 uH -> Kp ≈ 1.15 V/A */
-#define BOARD_CURR_KI_DEFAULT (996.0f)        /* 实板 8 点双极性 I-V 拟合 R_eff = 0.317 Ohm -> Ki = R_eff * 2*pi*500 ≈ 996 V/(A*s) */
-#define BOARD_CURR_V_DEBUG_DEFAULT_V (2.0f)   /* 独立低电压调试上限默认 2.0 V（远低于 11.09 V） */
-#define BOARD_CURR_V_DEBUG_MAX_V (11.1f)      /* 调试上限硬封顶，再与本拍 SVPWM 调制圆取小 */
-#define BOARD_STEP_PRE_FRAMES (32U)           /* 阶跃前导稳态帧数（32 帧 = 1.6 ms，后 224 帧阶跃） */
+#define BOARD_CURR_KP_DEFAULT (1.15f)       /* 实板积分辨识 L_eff ≈ 350 uH -> Kp ≈ 1.15 V/A */
+#define BOARD_CURR_KI_DEFAULT (996.0f)      /* 实板 8 点双极性 I-V 拟合 R_eff = 0.317 Ohm -> Ki = R_eff * 2*pi*500 ≈ 996 V/(A*s) */
+#define BOARD_CURR_V_DEBUG_DEFAULT_V (2.0f) /* 独立低电压调试上限默认 2.0 V（远低于 11.09 V） */
+#define BOARD_CURR_V_DEBUG_MAX_V (11.1f)    /* 调试上限硬封顶，再与本拍 SVPWM 调制圆取小 */
+#define BOARD_STEP_PRE_FRAMES (32U)         /* 阶跃前导稳态帧数（32 帧 = 1.6 ms，后 224 帧阶跃） */
 
 /* 死区电压前馈补偿参数（单相桥臂等效死区压降 V_leg = 0.75 * V_dead_d） */
-#define BOARD_DEADTIME_V_DEFAULT (0.22f)      /* 8 点双极性 I-V 实测 V_dead_d = 0.2915 V -> V_leg = 0.2186 V ≈ 0.22 V */
-#define BOARD_DEADTIME_V_MAX (0.50f)          /* 单相桥臂死区补偿电压硬上限 (V) */
-#define BOARD_DEADTIME_I_THRESH_A (0.08f)     /* 过零线性斜坡阈值 (A)，高于空载约 ±0.05 A 采样噪声 */
+#define BOARD_DEADTIME_V_DEFAULT (0.22f)  /* 8 点双极性 I-V 实测 V_dead_d = 0.2915 V -> V_leg = 0.2186 V ≈ 0.22 V */
+#define BOARD_DEADTIME_V_MAX (0.50f)      /* 单相桥臂死区补偿电压硬上限 (V) */
+#define BOARD_DEADTIME_I_THRESH_A (0.08f) /* 过零线性斜坡阈值 (A)，高于空载约 ±0.05 A 采样噪声 */
 
 /* 电流环片内扫频 FRA 参数（0.60 A ± 0.35 A = [0.25, 0.95] A 单极性小信号，避开过零死区非线性） */
 #define BOARD_FRA_BIAS_A (0.60f)
 #define BOARD_FRA_AMP_A (0.35f)
-#define BOARD_FRA_SETTLE_S (0.020f)           /* 每频点预热约 20 ms（自动对齐整周期） */
-#define BOARD_FRA_MEAS_S (0.040f)             /* 每频点积分约 40 ms（自动对齐整周期） */
+#define BOARD_FRA_SETTLE_S (0.020f) /* 每频点预热约 20 ms（自动对齐整周期） */
+#define BOARD_FRA_MEAS_S (0.040f)   /* 每频点积分约 40 ms（自动对齐整周期） */
 
 /* 中断抢占优先级分级（NVIC_PRIORITYGROUP_4，数值越小优先级越高） */
 #define BOARD_IRQ_PRIO_BREAK (0U) /* TIM1 硬件过流 Break：最高优先级，永不被 BASEPRI 常规临界区屏蔽 */
@@ -73,9 +73,30 @@
 #define BOARD_STACK_WARN_PCT (60.0f)
 
 /* M4.1 编码器硬件常数（方向与分辨率已实测；丝印与两帧 CRC 排除支持 KTH7823-N，多角度复验待 M4.2 前补测） */
-#define BOARD_ENC_CPR (4096)              /* TIM4 4 倍频每机械圈计数（ARR = 0xFFFF = 16 圈） */
-#define BOARD_ENC_POLE_PAIRS (4U)         /* 42EM64 PMSM 极对数 */
-#define BOARD_ENC_SPI_TO_ABZ_SIGN (1)     /* 实测 dSPI/dABZ = 15037/940 = 15.997，SPI 与 ABZ 同向 */
-#define BOARD_ENC_ABZ_DIR (1)             /* 低压 VF +12.57 rad/s 正转时 TIM4->CNT 严格递增 */
+#define BOARD_ENC_CPR (4096)          /* TIM4 4 倍频每机械圈计数（ARR = 0xFFFF = 16 圈） */
+#define BOARD_ENC_POLE_PAIRS (4U)     /* 42EM64 PMSM 极对数 */
+#define BOARD_ENC_SPI_TO_ABZ_SIGN (1) /* 实测 dSPI/dABZ = 15037/940 = 15.997，SPI 与 ABZ 同向 */
+#define BOARD_ENC_ABZ_DIR (1)         /* 低压 VF +12.57 rad/s 正转时 TIM4->CNT 严格递增 */
 
-#endif /* BOARD_CFG_H */
+/* M4.2 编码器冷启动种子、电零位与保护门槛（零位常数上板标定后回填） */
+#define BOARD_ENC_SPI_MODULUS (65536UL)   /* KTH7823-N 16 位纯角满量程 */
+#define BOARD_ENC_SPI_TO_ABZ_DIV (16U)    /* SPI 与 ABZ 分辨率换算比 65536 / 4096 */
+#define BOARD_ENC_ZERO_SPI_RAW (0U)       /* 离线电零位 SPI 原始均值（上板标定后回填） */
+#define BOARD_ENC_ZERO_ABZ (0)            /* 乘 BOARD_ENC_ABZ_DIR 后的电零位偏移 [0, 4095]（上板回填） */
+#define BOARD_ENC_ZERO_VALID (0U)         /* 0=未完成实板电零位标定（禁止 CURR_ROT 开波）；回填后改 1U */
+#define BOARD_ENC_CYCLES_PER_MS (170000UL)/* 170 MHz SYSCLK 下每毫秒 DWT 周期数（5.88 ns 分辨率） */
+#define BOARD_ENC_SEED_TIMEOUT_MS (40U)   /* 15 ms 静止窗冷启动总耗时硬上限 (ms) */
+#define BOARD_ENC_SEED_SAMPLES (16U)      /* 1 ms 间隔采 16 帧 = 15 ms 静止窗 */
+#define BOARD_ENC_SEED_MAX_SPAN_ABZ (8U)  /* 静止窗允许极差 <= 8 ABZ 计数 (<= 128 SPI 计数) */
+#define BOARD_ENC_SEED_FINAL_ERR_ABZ (4U) /* 最终基准帧相对均值偏差 <= 4 ABZ 计数 (<= 64 SPI 计数) */
+#define BOARD_ENC_MAX_STEP_RAW (64U)      /* 20 kHz 单拍跳变红线：> 64 格拒收并立即封波 */
+#define BOARD_ENC_SPEED_LPF_ALPHA (0.20f) /* 1 kHz 一阶低通系数（fc = 35.66 Hz，直流群延迟 4.0 ms） */
+#define BOARD_M42_IQ_LIMIT_A (0.8f)       /* M4.2 低速旋转阶段默认 Iq 限幅 (A) */
+#define BOARD_ENC_STALL_MIN_I_A (0.45f)   /* 高转矩-零速冻结电流下限：max(0.45, 0.60 * iq_limit) */
+#define BOARD_ENC_STALL_RATIO (0.60f)
+#define BOARD_ENC_FREEZE_RPM (20.0f)      /* 高转矩-零速冻结转速门限 (rpm) */
+#define BOARD_ENC_FREEZE_MS (200U)        /* 高转矩-零速冻结持续时间 (ms) */
+#define BOARD_M42_OVERSPEED_RPM (1500.0f) /* M4.2 超速保护线 (rpm，M4.3 放宽至 3000 rpm) */
+#define BOARD_ENC_OVERSPEED_TICKS (3U)    /* 1 kHz 测速连续超限拍数（3 ms）触发封波 */
+
+#endif                                    /* BOARD_CFG_H */

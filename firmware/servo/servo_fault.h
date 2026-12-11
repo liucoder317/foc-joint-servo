@@ -12,6 +12,9 @@
 #define SERVO_FAULT_OCP_SW (1UL << 5)     /* 三相 20 kHz 软件过流 */
 #define SERVO_FAULT_INIT_FAIL (1UL << 6)  /* 模拟前端或 PWM 启动失败 */
 
+#define SERVO_FAULT_ENC_ERR (1UL << 7)   /* 编码器冷启动种子失败、单拍跳变或高转矩零速冻结 */
+#define SERVO_FAULT_OVERSPEED (1UL << 8) /* 转速连续超限（M4.2: 1500 rpm, M4.3: 3000 rpm） */
+
 void Servo_Fault_Init(void);
 
 void Servo_Fault_Latch(uint32_t fault_bit);
