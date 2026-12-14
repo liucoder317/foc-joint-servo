@@ -1851,6 +1851,118 @@ static void test_regen_limiter_hysteresis_bidirectional_deadband_and_guards(void
     ASSERT_TRUE(lim.initialized);
 }
 
+/* M4.2 提速 Step 1：2 的幂位掩码快路径、非幂回退、超 32 位正负累计值与大 CPR 半开端点反例 */
+static void test_encoder_pow2_fastpath_and_general_bounds(void)
+{
+    const float two_pi = 6.2831853071795864769f;
+
+    /* 1. 4096 CPR 全圈逐格对照（带非零偏置 617 与 4 极对数），严守半开区间 [0, 2π) */
+    const FocEncoderCfg_t cfg_4096 = {
+        .cpr = 4096U,
+        .pole_pairs = 4U,
+        .dir = 1,
+        .speed_lpf_alpha = 0.2f,
+    };
+    FocEncoder_t enc;
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg_4096, 0U));
+    ASSERT_TRUE(enc.cpr_is_pow2);
+    ASSERT_TRUE(enc.cpr_mask == 4095U);
+    ASSERT_TRUE(FOC_Encoder_SetZeroOffset(&enc, 617));
+
+    for (uint32_t raw = 0U; raw < 4096U; raw++)
+    {
+        ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc, (uint16_t)raw));
+        const uint32_t expected_w = (raw + 4096U - 617U) % 4096U;
+        const uint32_t expected_e = (expected_w * 4U) % 4096U;
+        const float expected_mech = ((float)expected_w / 4096.0f) * two_pi;
+        const float expected_elec = ((float)expected_e / 4096.0f) * two_pi;
+        ASSERT_FLOAT_NEAR(enc.mech_angle_rad, expected_mech, 1e-6f);
+        ASSERT_FLOAT_NEAR(enc.elec_angle_rad, expected_elec, 1e-6f);
+        ASSERT_TRUE((enc.mech_angle_rad >= 0.0f) && (enc.mech_angle_rad < two_pi));
+        ASSERT_TRUE((enc.elec_angle_rad >= 0.0f) && (enc.elec_angle_rad < two_pi));
+    }
+    /* 末格 4095（相对零偏 617 即 raw = 616）严格小于 2πf */
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg_4096, 616U));
+    ASSERT_TRUE(FOC_Encoder_SetZeroOffset(&enc, 617));
+    ASSERT_FLOAT_NEAR(enc.mech_angle_rad, (4095.0f / 4096.0f) * two_pi, 1e-6f);
+    ASSERT_TRUE(enc.mech_angle_rad < two_pi);
+
+    /* 2. 负数跨零反例：total = -1, zero_offset = 1, cpr = 4096, pp = 4 => w = 4094, e = 4088 */
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg_4096, 0U));
+    ASSERT_TRUE(FOC_Encoder_SetZeroOffset(&enc, 1));
+    ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc, 65535U)); /* delta_raw = -1 => total_counts = -1 */
+    ASSERT_TRUE(enc.total_counts == -1);
+    ASSERT_FLOAT_NEAR(enc.mech_angle_rad, (4094.0f / 4096.0f) * two_pi, 1e-6f);
+    ASSERT_FLOAT_NEAR(enc.elec_angle_rad, (4088.0f / 4096.0f) * two_pi, 1e-6f);
+
+    /* 3. 超 32 位正/负累计值（含接近 INT64_MIN / INT64_MAX）减法不溢出且与欧几里得余数一致 */
+    enc.total_counts = 5000000000LL;
+    ASSERT_TRUE(FOC_Encoder_SetZeroOffset(&enc, 617));
+    /* (5000000000 - 617) mod 4096 = 3991 */
+    ASSERT_FLOAT_NEAR(enc.mech_angle_rad, (3991.0f / 4096.0f) * two_pi, 1e-6f);
+    ASSERT_FLOAT_NEAR(enc.elec_angle_rad, ((float)((3991U * 4U) % 4096U) / 4096.0f) * two_pi, 1e-6f);
+
+    enc.total_counts = -5000000000LL;
+    ASSERT_TRUE(FOC_Encoder_SetZeroOffset(&enc, 617));
+    /* (-5000000000 - 617) mod 4096 = 2967 */
+    ASSERT_FLOAT_NEAR(enc.mech_angle_rad, (2967.0f / 4096.0f) * two_pi, 1e-6f);
+    ASSERT_FLOAT_NEAR(enc.elec_angle_rad, ((float)((2967U * 4U) % 4096U) / 4096.0f) * two_pi, 1e-6f);
+
+    /* 4. 非 2 的幂（4000 CPR）回退路径：-1 mod 4000 须为 3999（绝非 UINT64_MAX % 4000 = 3615） */
+    const FocEncoderCfg_t cfg_4000 = {
+        .cpr = 4000U,
+        .pole_pairs = 5U,
+        .dir = 1,
+        .speed_lpf_alpha = 0.2f,
+    };
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg_4000, 0U));
+    ASSERT_TRUE(!enc.cpr_is_pow2);
+    ASSERT_TRUE(enc.cpr_mask == 0U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc, 65535U)); /* total_counts = -1 */
+    ASSERT_FLOAT_NEAR(enc.mech_angle_rad, (3999.0f / 4000.0f) * two_pi, 1e-6f);
+    ASSERT_FLOAT_NEAR(enc.elec_angle_rad, (3995.0f / 4000.0f) * two_pi, 1e-6f);
+
+    /* 非 2 的幂在 INT64_MIN 边界扣正偏置不发生有符号减法溢出 */
+    enc.total_counts = INT64_MIN;
+    ASSERT_TRUE(FOC_Encoder_SetZeroOffset(&enc, 1234));
+    /* INT64_MIN % 4000 = -3808 => total_mod = 192; (192 - 1234) mod 4000 = 2958 */
+    ASSERT_FLOAT_NEAR(enc.mech_angle_rad, (2958.0f / 4000.0f) * two_pi, 1e-6f);
+    ASSERT_FLOAT_NEAR(enc.elec_angle_rad, ((float)((2958U * 5U) % 4000U) / 4000.0f) * two_pi, 1e-6f);
+
+    /* 5. 大 CPR 边界：2^24 合法且末格严格 < 2πf；超过 2^24（含 2^31）均拒收 */
+    const FocEncoderCfg_t cfg_max = {
+        .cpr = FOC_ENCODER_MAX_CPR,
+        .pole_pairs = 4U,
+        .dir = 1,
+        .speed_lpf_alpha = 0.2f,
+    };
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg_max, 0U));
+    ASSERT_TRUE(enc.cpr_is_pow2);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc, 65535U)); /* wrapped = 2^24 - 1 */
+    ASSERT_TRUE((enc.mech_angle_rad >= 0.0f) && (enc.mech_angle_rad < two_pi));
+    ASSERT_TRUE((enc.elec_angle_rad >= 0.0f) && (enc.elec_angle_rad < two_pi));
+
+    FocEncoderCfg_t cfg_too_big = cfg_max;
+    cfg_too_big.cpr = FOC_ENCODER_MAX_CPR + 1U;
+    ASSERT_TRUE(!FOC_Encoder_Init(&enc, &cfg_too_big, 0U));
+    cfg_too_big.cpr = 0x80000000U;
+    ASSERT_TRUE(!FOC_Encoder_Init(&enc, &cfg_too_big, 0U));
+
+    /* 6. Reset 与 SetZero 重标定保留快路径缓存并刷新零角 */
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg_4096, 1000U));
+    ASSERT_TRUE(FOC_Encoder_SetZeroOffset(&enc, 617));
+    FOC_Encoder_Reset(&enc, 617U);
+    ASSERT_TRUE(enc.cpr_is_pow2);
+    ASSERT_TRUE(enc.cpr_mask == 4095U);
+    ASSERT_FLOAT_NEAR(enc.mech_angle_rad, 0.0f, 1e-6f);
+    ASSERT_FLOAT_NEAR(enc.elec_angle_rad, 0.0f, 1e-6f);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngle(&enc, 616U));
+    FOC_Encoder_SetZero(&enc);
+    ASSERT_TRUE(enc.zero_offset_counts == 616);
+    ASSERT_FLOAT_NEAR(enc.mech_angle_rad, 0.0f, 1e-6f);
+    ASSERT_FLOAT_NEAR(enc.elec_angle_rad, 0.0f, 1e-6f);
+}
+
 int main(int argc, char **argv)
 {
     RUN_TEST(test_clarke_known_points);
@@ -1886,6 +1998,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_speed_pi_asym_projection_freeze_zero_lock_and_guards);
     RUN_TEST(test_speed_ramp_directions_zero_dt_overflow_and_guards);
     RUN_TEST(test_regen_limiter_hysteresis_bidirectional_deadband_and_guards);
+    RUN_TEST(test_encoder_pow2_fastpath_and_general_bounds);
 
     if ((argc >= 2) && (g_test_failed == 0))
     {

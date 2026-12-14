@@ -4,6 +4,9 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+/* 编码器每圈计数上限：2^24（单精度 float 精确无损整数上限，保证 [0, 2π) 严格半开且 int32 零偏无溢出） */
+#define FOC_ENCODER_MAX_CPR (16777216U)
+
 typedef struct
 {
     uint32_t cpr;          // 编码器转一圈的总格数（Counts Per Revolution，单位：格/圈）
@@ -41,12 +44,17 @@ typedef struct
     uint32_t mt_ticks_since_anchor;    /* 距当前锚点累计经过的快环拍数（饱和至 UINT32_MAX，单位：拍） */
     uint32_t mt_edge_interval_ticks;   /* 锚点到最近一次边沿的精确快环拍数（单位：拍） */
     uint32_t mt_ticks_since_last_edge; /* 距最近一次边沿已静默的快环拍数（饱和至 UINT32_MAX，单位：拍） */
+
+    /* 20 kHz 快环角度换算预计算缓存（结构体尾追加，保持旧 API 源码兼容） */
+    uint32_t cpr_mask;    /* 当 cfg.cpr 为 2 的幂时为 cfg.cpr - 1，否则为 0 */
+    bool cpr_is_pow2;     /* cfg.cpr 是否为 2 的幂（命中时走无除法位掩码快路径） */
+    float inv_cpr_two_pi; /* 2π / cfg.cpr，供 2 的幂快路径以单精度乘法替代浮点除法 */
 } FocEncoder_t;
 
 /**
  * @brief  校验编码器配置并初始化状态（上电初始化时调用）
  * @param  enc           编码器运行状态结构体指针
- * @param  cfg           编码器固定硬件配置参数指针
+ * @param  cfg           编码器固定硬件配置参数指针（须满足 1 <= cfg->cpr <= FOC_ENCODER_MAX_CPR）
  * @param  init_raw_cnt  上电初始 16 位原始计数值（范围 0~65535，单位：格）
  * @return true 表示配置合法且初始化成功，false 表示参数非法
  */
