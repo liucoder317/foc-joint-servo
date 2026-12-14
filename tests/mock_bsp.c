@@ -279,6 +279,18 @@ void BSP_Power_ExitFaultCritical(uint32_t saved_primask)
         g_mock_bsp.primask_depth--;
     }
     g_mock_bsp.fault_critical_exit_cnt++;
+    if (g_mock_bsp.inject_hw_break_pending_on_exit_fault_critical)
+    {
+        /* 模拟硬件 BIF/COMP 已置位但 Break ISR 尚未执行（软件故障位仍为 0） */
+        g_mock_bsp.inject_hw_break_pending_on_exit_fault_critical = false;
+        g_mock_bsp.hw_break_pending = true;
+    }
+    if (g_mock_bsp.inject_break_on_exit_fault_critical)
+    {
+        /* 模拟 PRIMASK 解锁瞬间立即响应已挂起的优先级 0 Break 中断 */
+        g_mock_bsp.inject_break_on_exit_fault_critical = false;
+        Servo_App_OnBreakIrq();
+    }
 }
 
 BspWaitUevStatus_t BSP_Power_WaitUpdateEvent(uint32_t timeout_ms)
@@ -291,6 +303,11 @@ BspWaitUevStatus_t BSP_Power_WaitUpdateEvent(uint32_t timeout_ms)
 bool BSP_Power_IsMoeEnabled(void)
 {
     return g_mock_bsp.moe_enabled;
+}
+
+bool BSP_Power_IsHwBreakPending(void)
+{
+    return g_mock_bsp.hw_break_pending;
 }
 
 bool BSP_Power_ReadTimingFromTrigger(uint32_t *out_ticks)
@@ -408,6 +425,11 @@ bool BSP_Encoder_ReadSpiRaw(uint16_t *out_raw, uint32_t timeout_us)
         (g_mock_bsp.enc_spi_read_cnt >= g_mock_bsp.enc_freeze_after_spi_reads))
     {
         g_mock_bsp.enc_cycles_frozen = true;
+    }
+    if (g_mock_bsp.inject_break_on_next_spi_read)
+    {
+        g_mock_bsp.inject_break_on_next_spi_read = false;
+        Servo_App_OnBreakIrq();
     }
     return true;
 }

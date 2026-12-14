@@ -328,6 +328,14 @@ bool BSP_Power_IsMoeEnabled(void)
             (TIM1->BDTR & TIM_BDTR_MOE) != 0U);
 }
 
+bool BSP_Power_IsHwBreakPending(void)
+{
+    const bool bif = ((RCC->APB2ENR & RCC_APB2ENR_TIM1EN) != 0U) &&
+                     (__HAL_TIM_GET_FLAG(&htim1, TIM_FLAG_BREAK) != RESET);
+    const bool comp_hi = (HAL_COMP_GetOutputLevel(&hcomp1) == COMP_OUTPUT_LEVEL_HIGH);
+    return bif || comp_hi;
+}
+
 bool BSP_Power_ReadTimingFromTrigger(uint32_t *out_ticks)
 {
     /* DIR -> CNT -> DIR 双检，防止读取瞬间恰好跨过波谷翻转 */

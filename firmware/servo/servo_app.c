@@ -10,6 +10,7 @@
 #include "servo_fault.h"
 #include "servo_openloop.h"
 #include "servo_scope.h"
+#include "servo_zero_cal.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -84,6 +85,16 @@ static char s_fra_line_buf[SERVO_FRA_LINE_BUF_SIZE];
 static uint32_t s_speed_ticks = 0U;
 static bool s_isr_enc_was_ready = false;
 
+/* 电零位标定接管 Live Watch 指令期间的主循环私有状态（ISR 不触碰） */
+static bool s_zcal_owns_cmd = false;       /* 1=标定正在接管 drive_mode / static_* / pwm_enable_cmd */
+static bool s_zcal_allow_enable = false;   /* 仅 ZCAL_ST_START 首次开波许可，消费或手动停机后立即撤销 */
+static bool s_zcal_force_off = false;      /* RELEASE/SAMPLE/手动停机锁存：强制封波，不依赖共享 pwm_enable_cmd */
+static bool s_zcal_manual_stopped = false; /* 运行段受理手动封波当轮立即锁存，禁止同 tick 重开本代标定 */
+static uint8_t s_zcal_pwm_req = 0U;        /* 标定上一次输出的开波请求（0=封波，1=已下发首次开波） */
+static uint8_t s_zcal_saved_mode = 0U;     /* 标定前的 drive_mode，结束后恢复 */
+static float s_zcal_vd_out = 0.0f;         /* 标定内部发布的 Vd (V)，不受两次 1 ms 间外部 Live Watch 篡改 */
+static float s_zcal_theta_out = 0.0f;      /* 标定内部发布的电角度 (rad)，不受两次 1 ms 间外部篡改 */
+
 static float clamp_finite_range(float val, float min_v, float max_v, float fallback_v)
 {
     if (!isfinite(val))
@@ -133,6 +144,21 @@ static void sync_enc_telemetry(void)
     g_servo.enc_elec_angle_rad = t.elec_angle_rad;
     g_servo.enc_speed_raw_rpm = t.speed_raw_rpm;
     g_servo.enc_speed_rpm = t.speed_rpm;
+    g_servo.enc_zero_valid = t.zero_valid;
+}
+
+static void sync_zero_cal_telemetry(void)
+{
+    ServoZeroCalResult_t r;
+    Servo_ZeroCal_GetResult(&r);
+    g_servo.zero_cal_state = r.state;
+    g_servo.zero_cal_err = r.err;
+    g_servo.zero_cal_offset = r.offset_abz;
+    g_servo.zero_cal_spi_raw = r.spi_at_lock;
+    g_servo.zero_cal_span_spi = r.span_spi;
+    g_servo.zero_cal_travel_neg = r.travel_neg;
+    g_servo.zero_cal_travel_pos = r.travel_pos;
+    g_servo.zero_cal_spread_abz = r.spread_abz;
 }
 
 /* 唯一写者（仅主循环调用）：校验限幅后写入后台快照槽，经内存屏障原子翻牌 */
@@ -144,7 +170,7 @@ static void publish_cmd_snapshot(bool force_zero)
     const uint8_t cur_idx = s_cmd_active_idx;
     const ServoCmdSnapshot_t *prev = &s_cmd_buf[cur_idx];
 
-    snap.drive_mode = g_servo.drive_mode;
+    snap.drive_mode = s_zcal_owns_cmd ? (uint8_t)SERVO_MODE_STATIC_VEC : g_servo.drive_mode;
     snap.curr_kp = (isfinite(g_servo.curr_kp_cmd) && (g_servo.curr_kp_cmd >= 0.0f))
                        ? g_servo.curr_kp_cmd
                        : prev->curr_kp;
@@ -155,7 +181,9 @@ static void publish_cmd_snapshot(bool force_zero)
     snap.deadtime_v = clamp_finite_range(g_servo.deadtime_v_cmd, 0.0f, BOARD_DEADTIME_V_MAX, 0.0f);
     snap.iq_limit_a = clamp_finite_range(g_servo.iq_limit_cmd, 0.0f, BOARD_I_CMD_MAX_A, BOARD_M42_IQ_LIMIT_A);
     snap.vf_omega_cmd = isfinite(g_servo.vf_omega_cmd) ? g_servo.vf_omega_cmd : 0.0f;
-    snap.static_theta_cmd = isfinite(g_servo.static_theta_cmd) ? g_servo.static_theta_cmd : 0.0f;
+    snap.static_theta_cmd = s_zcal_owns_cmd
+                                ? (isfinite(s_zcal_theta_out) ? s_zcal_theta_out : 0.0f)
+                                : (isfinite(g_servo.static_theta_cmd) ? g_servo.static_theta_cmd : 0.0f);
 
     if (force_zero)
     {
@@ -167,7 +195,9 @@ static void publish_cmd_snapshot(bool force_zero)
     else
     {
         snap.vf_vq_cmd = clamp_finite_range(g_servo.vf_vq_cmd, 0.0f, BOARD_VF_MAX_VQ_V, 0.0f);
-        snap.static_vd_cmd = clamp_finite_range(g_servo.static_vd_cmd, 0.0f, BOARD_STATIC_MAX_V, 0.0f);
+        snap.static_vd_cmd = s_zcal_owns_cmd
+                                 ? clamp_finite_range(s_zcal_vd_out, 0.0f, BOARD_STATIC_MAX_V, 0.0f)
+                                 : clamp_finite_range(g_servo.static_vd_cmd, 0.0f, BOARD_STATIC_MAX_V, 0.0f);
         snap.id_ref_cmd = isfinite(g_servo.id_ref_cmd) ? g_servo.id_ref_cmd : 0.0f;
         snap.iq_ref_cmd = isfinite(g_servo.iq_ref_cmd) ? g_servo.iq_ref_cmd : 0.0f;
     }
@@ -334,12 +364,17 @@ static void stop_pwm_safe(void)
 static bool try_enable_pwm_stage(void)
 {
     if (Servo_Fault_HasAny() || !s_calib_done || (g_servo.pwm_enable_cmd == 0U) ||
-        (s_cmd_reset_req != 0U) || (Servo_Scope_GetState() == SCOPE_EXPORTING) || s_fra_exporting)
+        (s_cmd_reset_req != 0U) || (Servo_Scope_GetState() == SCOPE_EXPORTING) || s_fra_exporting ||
+        (s_zcal_owns_cmd && (!s_zcal_allow_enable || s_zcal_force_off || s_zcal_manual_stopped)))
     {
+        if (s_zcal_owns_cmd && (!s_zcal_allow_enable || s_zcal_force_off || s_zcal_manual_stopped))
+        {
+            g_servo.pwm_enable_cmd = 0U;
+        }
         return false;
     }
 
-    const uint8_t req_mode = g_servo.drive_mode;
+    const uint8_t req_mode = s_zcal_owns_cmd ? (uint8_t)SERVO_MODE_STATIC_VEC : g_servo.drive_mode;
     if (req_mode > (uint8_t)SERVO_MODE_CURR_ROT)
     {
         g_servo.pwm_enable_cmd = 0U;
@@ -540,6 +575,19 @@ void Servo_App_Init(void)
     g_servo.enc_speed_rpm = 0.0f;
     g_servo.iq_limit_cmd = BOARD_M42_IQ_LIMIT_A;
     g_servo.accepted_drive_mode = (uint8_t)SERVO_MODE_VF;
+    g_servo.enc_zero_valid = 0U;
+    g_servo.zero_cal_cmd = 0U;
+    g_servo.zero_cal_vd_cmd = BOARD_ZCAL_VD_DEFAULT_V;
+    Servo_ZeroCal_Init();
+    s_zcal_owns_cmd = false;
+    s_zcal_allow_enable = false;
+    s_zcal_force_off = false;
+    s_zcal_manual_stopped = false;
+    s_zcal_pwm_req = 0U;
+    s_zcal_saved_mode = (uint8_t)SERVO_MODE_VF;
+    s_zcal_vd_out = 0.0f;
+    s_zcal_theta_out = 0.0f;
+    sync_zero_cal_telemetry();
 
     FOC_Fra_Init(&s_fra);
     s_fra_active = false;
@@ -1167,9 +1215,126 @@ static void servo_step_1ms(void)
     g_servo.timing_max_us = ((float)g_servo.timing_ticks_max * 1000000.0f) / BOARD_TIM1_CLK_HZ;
     g_servo.fra_state = (uint8_t)s_fra.state;
     g_servo.fra_progress = s_fra.cur_idx;
-    Servo_Enc_PollSlow(g_servo.state == SERVO_STATE_IDLE);
+    /* 标定期间由 Servo_ZeroCal 独占 SPI1 采样，避免慢环 10 ms 轮询穿插干扰 */
+    Servo_Enc_PollSlow((g_servo.state == SERVO_STATE_IDLE) && !s_zcal_owns_cmd);
     sync_enc_telemetry();
     update_stack_watermark();
+}
+
+/* 1 ms 电零位标定：响应 zero_cal_cmd，并在标定期间代写 STATIC_VEC 指令（由后续快照发布与开封波流程执行） */
+static void zero_cal_step_1ms(bool *out_exited_this_poll)
+{
+    if (out_exited_this_poll != NULL)
+    {
+        *out_exited_this_poll = false;
+    }
+
+    const uint8_t zcmd = g_servo.zero_cal_cmd;
+    if (zcmd != 0U)
+    {
+        g_servo.zero_cal_cmd = 0U;
+        if (zcmd == 1U)
+        {
+            if (s_zcal_owns_cmd)
+            {
+                /* 已在标定中：忽略重复启动 */
+            }
+            else if ((g_servo.state == SERVO_STATE_IDLE) && !Servo_Fault_HasAny() && (s_cmd_reset_req == 0U) &&
+                     (g_servo.pwm_enable_cmd == 0U) && (g_servo.enc_init_ok != 0U) &&
+                     (Servo_Scope_GetState() != SCOPE_EXPORTING) && !s_fra_exporting)
+            {
+                if (Servo_ZeroCal_Start(g_servo.zero_cal_vd_cmd))
+                {
+                    s_zcal_saved_mode = g_servo.drive_mode;
+                    s_zcal_allow_enable = false;
+                    s_zcal_force_off = false;
+                    s_zcal_manual_stopped = false;
+                    s_zcal_pwm_req = 0U;
+                    s_zcal_vd_out = 0.0f;
+                    s_zcal_theta_out = 0.0f;
+                    s_zcal_owns_cmd = true;
+                    sync_enc_telemetry();
+                }
+            }
+            else
+            {
+                Servo_ZeroCal_RejectStart();
+            }
+        }
+        else if (zcmd == 2U)
+        {
+            Servo_ZeroCal_Abort();
+        }
+    }
+
+    if (s_zcal_owns_cmd)
+    {
+        const ServoZeroCalIn_t in = {
+            .running = (g_servo.state == SERVO_STATE_RUNNING) &&
+                       (s_accepted_drive_mode == (uint8_t)SERVO_MODE_STATIC_VEC) &&
+                       !s_zcal_manual_stopped,
+            .fault = Servo_Fault_HasAny() || (s_cmd_reset_req != 0U)
+        };
+        ServoZeroCalOut_t out;
+        Servo_ZeroCal_Step1ms(&in, &out);
+
+        s_zcal_vd_out = out.vd_v;
+        s_zcal_theta_out = out.theta_rad;
+        g_servo.drive_mode = (uint8_t)SERVO_MODE_STATIC_VEC;
+        g_servo.static_vd_cmd = out.vd_v;
+        g_servo.static_theta_cmd = out.theta_rad;
+
+        if (!Servo_ZeroCal_IsActive())
+        {
+            /* 终态强制封波并标记本轮退出：本轮 Poll 不受理任何普通使能请求 */
+            if ((g_servo.state == SERVO_STATE_RUNNING) || BSP_Power_IsMoeEnabled())
+            {
+                stop_pwm_safe();
+            }
+            g_servo.pwm_enable_cmd = 0U;
+            s_zcal_pwm_req = 0U;
+            s_zcal_allow_enable = false;
+            s_zcal_force_off = false;
+            s_zcal_manual_stopped = false;
+            s_zcal_vd_out = 0.0f;
+            s_zcal_theta_out = 0.0f;
+            g_servo.drive_mode = s_zcal_saved_mode;
+            g_servo.static_vd_cmd = 0.0f;
+            g_servo.static_theta_cmd = 0.0f;
+            s_zcal_owns_cmd = false;
+            if (out_exited_this_poll != NULL)
+            {
+                *out_exited_this_poll = true;
+            }
+            sync_enc_telemetry();
+        }
+        else if (out.pwm_enable == 0U)
+        {
+            /* RELEASE / SAMPLE 阶段：由内部条件强制封波并压制外部使能 */
+            s_zcal_allow_enable = false;
+            s_zcal_force_off = true;
+            s_zcal_pwm_req = 0U;
+            g_servo.pwm_enable_cmd = 0U;
+        }
+        else
+        {
+            /* 仅 ZCAL_ST_START 允许申请本代唯一一次首次开波；一旦进入运行段或手动停机不再授予开波许可 */
+            ServoZeroCalResult_t zr;
+            Servo_ZeroCal_GetResult(&zr);
+            if ((zr.state == (uint8_t)ZCAL_ST_START) && (s_zcal_pwm_req == 0U) && !s_zcal_manual_stopped)
+            {
+                s_zcal_pwm_req = 1U;
+                s_zcal_allow_enable = true;
+                s_zcal_force_off = false;
+                g_servo.pwm_enable_cmd = 1U;
+            }
+            else if (zr.state != (uint8_t)ZCAL_ST_START)
+            {
+                s_zcal_allow_enable = false;
+            }
+        }
+    }
+    sync_zero_cal_telemetry();
 }
 
 static bool start_fra_export(void)
@@ -1280,10 +1445,12 @@ void Servo_App_Poll(void)
         BSP_Power_ToggleHeartbeatLed();
     }
 
+    bool zcal_exited_this_poll = false;
     if ((now - s_tick_1ms) >= 1U)
     {
         s_tick_1ms = now;
         servo_step_1ms();
+        zero_cal_step_1ms(&zcal_exited_this_poll);
     }
 
     /* 1. 单写者交接：优先处理故障/复位请求与 FRA 异步中止/完成清零，未清完前禁止重新开波 */
@@ -1335,7 +1502,51 @@ void Servo_App_Poll(void)
     }
 
     /* 2. 无故障且复位交接完成时响应安全开/封波命令 */
-    if (!Servo_Fault_HasAny() && (s_cmd_reset_req == 0U))
+    if (s_zcal_owns_cmd)
+    {
+        if (s_zcal_force_off || s_zcal_manual_stopped)
+        {
+            /* 释放/采样期或已受理手动停机：由内部条件直接强制封波，绝不依赖重读共享命令 */
+            if ((g_servo.state == SERVO_STATE_RUNNING) || BSP_Power_IsMoeEnabled())
+            {
+                stop_pwm_safe();
+            }
+            g_servo.pwm_enable_cmd = 0U;
+        }
+        else if (!Servo_Fault_HasAny() && (s_cmd_reset_req == 0U))
+        {
+            if ((g_servo.state == SERVO_STATE_RUNNING) && (g_servo.pwm_enable_cmd == 0U))
+            {
+                /* 受理手动封波当轮立即锁存本代终止，禁止同 tick 再写 1 重开同一轮标定 */
+                s_zcal_manual_stopped = true;
+                s_zcal_allow_enable = false;
+                s_zcal_force_off = true;
+                s_zcal_pwm_req = 0U;
+                stop_pwm_safe();
+            }
+            else if ((g_servo.state == SERVO_STATE_IDLE) && s_zcal_allow_enable &&
+                     (g_servo.pwm_enable_cmd != 0U) &&
+                     (Servo_Scope_GetState() != SCOPE_EXPORTING) && !s_fra_exporting)
+            {
+                (void)try_enable_pwm_stage();
+                if (g_servo.state == SERVO_STATE_RUNNING)
+                {
+                    /* 本代唯一首次开波许可已消费 */
+                    s_zcal_allow_enable = false;
+                }
+            }
+            else if (g_servo.state == SERVO_STATE_IDLE)
+            {
+                g_servo.pwm_enable_cmd = 0U;
+            }
+        }
+    }
+    else if (zcal_exited_this_poll)
+    {
+        /* 标定卸权当轮跳过普通使能路径并清零旧请求，防范退出同轮异步写 1 绕过 */
+        g_servo.pwm_enable_cmd = 0U;
+    }
+    else if (!Servo_Fault_HasAny() && (s_cmd_reset_req == 0U))
     {
         if ((g_servo.state == SERVO_STATE_RUNNING) && (g_servo.pwm_enable_cmd == 0U))
         {

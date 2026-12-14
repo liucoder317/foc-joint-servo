@@ -56,9 +56,10 @@ void BSP_Power_ExitCritical(uint32_t saved_basepri);
 uint32_t BSP_Power_EnterFaultCritical(void);
 void BSP_Power_ExitFaultCritical(uint32_t saved_primask);
 
-/* 首拍安全等待（只清 UIF 不动 BIF ）、MOE 查询、触发->写CCR 耗时测量、内存屏障与主栈高水位 */
+/* 首拍安全等待（只清 UIF 不动 BIF ）、MOE/硬件Break挂起查询、触发->写CCR 耗时测量、内存屏障与主栈高水位 */
 BspWaitUevStatus_t BSP_Power_WaitUpdateEvent(uint32_t timeout_ms);
 bool BSP_Power_IsMoeEnabled(void);
+bool BSP_Power_IsHwBreakPending(void);
 bool BSP_Power_ReadTimingFromTrigger(uint32_t *out_ticks);
 void BSP_Power_MemoryBarrier(void);
 uint32_t BSP_Power_GetStackSizeBytes(void);

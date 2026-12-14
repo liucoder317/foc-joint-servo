@@ -51,6 +51,10 @@ typedef struct
     bool inject_break_on_enter_critical;
     bool inject_break_on_wait_moe_ready;
     bool inject_break_before_fault_critical;
+    bool inject_break_on_exit_fault_critical;
+    bool inject_hw_break_pending_on_exit_fault_critical;
+    bool hw_break_pending;
+    bool inject_break_on_next_spi_read;
     uint32_t inject_break_on_uart_line;
     uint32_t stack_size_bytes;
     uint32_t stack_used_peak_bytes;

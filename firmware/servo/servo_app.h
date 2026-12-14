@@ -98,6 +98,19 @@ typedef struct
     volatile float enc_speed_rpm;         /* 1 kHz 低通滤波后转速 (rpm) */
     volatile float iq_limit_cmd;          /* 旋转模式 Iq 限幅 (A)，默认 BOARD_M42_IQ_LIMIT_A */
     volatile uint8_t accepted_drive_mode; /* RUNNING 期间锁存生效的模式（禁止运行中热切） */
+
+    /* M4.2 电零位自动标定（STATIC_VEC 两侧 ±30° 逼近 0°，封波后 SPI + ABZ 求偏移） */
+    volatile uint8_t enc_zero_valid;      /* 当前运行期电零位是否有效（1=允许 CURR_ROT 开波） */
+    volatile uint8_t zero_cal_cmd;        /* Live Watch：IDLE 且 pwm_enable_cmd=0 时写 1 启动，写 2 中止（执行后清 0） */
+    volatile float zero_cal_vd_cmd;       /* 标定矢量电压 (V)，默认 BOARD_ZCAL_VD_DEFAULT_V，受 BOARD_STATIC_MAX_V 限幅 */
+    volatile uint8_t zero_cal_state;      /* 标定阶段 ServoZeroCalState_t：10=DONE，11=FAIL */
+    volatile uint8_t zero_cal_err;        /* 失败原因 ServoZeroCalErr_t（0=无） */
+    volatile uint16_t zero_cal_offset;    /* 标定结果：乘 DIR 后的电零位偏移 [0, 4095] (格)，回填 BOARD_ENC_ZERO_ABZ */
+    volatile uint16_t zero_cal_spi_raw;   /* 标定结果：锁定点 SPI 原始角 (计数)，回填 BOARD_ENC_ZERO_SPI_RAW */
+    volatile uint32_t zero_cal_span_spi;  /* 封波快照折算后极差 (SPI 计数)，上限 BOARD_ZCAL_MAX_SAMPLE_SPAN_SPI */
+    volatile int16_t zero_cal_travel_neg; /* -30° -> 0° 斜坡位移（乘 DIR，格），理论约 +85 */
+    volatile int16_t zero_cal_travel_pos; /* +30° -> 0° 斜坡位移（乘 DIR，格），理论约 -85 */
+    volatile int16_t zero_cal_spread_abz; /* 两侧锁定位置差 (格)，反映摩擦滞后 */
 } ServoTelemetry_t;
 
 extern ServoTelemetry_t g_servo;

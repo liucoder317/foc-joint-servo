@@ -1532,6 +1532,11 @@
               <FileType>1</FileType>
               <FilePath>..\servo\servo_enc.c</FilePath>
             </File>
+            <File>
+              <FileName>servo_zero_cal.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\servo\servo_zero_cal.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

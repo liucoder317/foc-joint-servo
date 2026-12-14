@@ -56,6 +56,12 @@ bool Servo_Enc_Step1kHz(float dt_s,
 /* 20 kHz 快环读取实时电角度 [0, 2*pi) (rad) */
 float Servo_Enc_GetElecAngle(void);
 
+/* 主循环读取最近一次刷新的 TIM4 原始 ABZ 计数（1 ms 慢环 / 20 kHz 快环刷新） */
+uint16_t Servo_Enc_GetAbzCnt(void);
+
+/* 电零位标定用：仅在 MOE==0 且无故障时读 1 帧 SPI 绝对角，并紧接读同一时刻的原始 ABZ 计数 */
+bool Servo_Enc_ReadAbsSnapshot(uint16_t *out_spi_raw, uint16_t *out_abz_cnt);
+
 /* 导出遥测快照供 servo_app 镜像到 g_servo */
 void Servo_Enc_GetTelemetry(ServoEncTelemetry_t *out);
 

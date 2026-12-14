@@ -67,24 +67,52 @@ bool Servo_Enc_SetZeroValid(bool valid, int32_t zero_offset_counts)
     }
     if (!valid)
     {
+        uint32_t basepri = BSP_Power_EnterCritical();
         s_zero_valid = 0U;
+        BSP_Power_MemoryBarrier();
+        BSP_Power_ExitCritical(basepri);
         return true;
     }
-    if ((zero_offset_counts < 0) || (zero_offset_counts >= BOARD_ENC_CPR))
+    if (Servo_Fault_HasAny() || BSP_Power_IsHwBreakPending() ||
+        (zero_offset_counts < 0) || (zero_offset_counts >= BOARD_ENC_CPR))
     {
         return false;
     }
 
     uint32_t basepri = BSP_Power_EnterCritical();
-    s_zero_offset_counts = zero_offset_counts;
     bool ok = true;
-    if (s_enc_ready != 0U)
+    if (BSP_Power_IsMoeEnabled() || Servo_Fault_HasAny() || BSP_Power_IsHwBreakPending())
     {
-        ok = FOC_Encoder_SetZeroOffset(&s_enc, s_zero_offset_counts);
+        ok = false;
     }
-    if (ok)
+    else
     {
-        s_zero_valid = 1U;
+        const int32_t prev_offset = s_zero_offset_counts;
+        if (s_enc_ready != 0U)
+        {
+            ok = FOC_Encoder_SetZeroOffset(&s_enc, zero_offset_counts);
+        }
+        if (ok)
+        {
+            /* 极短全中断提交点：联合复核软件故障与硬件 BIF/COMP 挂起，防范 Break ISR 尚未执行 */
+            uint32_t primask = BSP_Power_EnterFaultCritical();
+            if (!BSP_Power_IsMoeEnabled() && !Servo_Fault_HasAny() && !BSP_Power_IsHwBreakPending())
+            {
+                s_zero_offset_counts = zero_offset_counts;
+                BSP_Power_MemoryBarrier();
+                s_zero_valid = 1U;
+            }
+            else
+            {
+                ok = false;
+            }
+            BSP_Power_ExitFaultCritical(primask);
+
+            if (!ok && (s_enc_ready != 0U))
+            {
+                (void)FOC_Encoder_SetZeroOffset(&s_enc, prev_offset);
+            }
+        }
     }
     BSP_Power_ExitCritical(basepri);
     return ok;
@@ -420,6 +448,42 @@ bool Servo_Enc_Step1kHz(float dt_s,
         s_freeze_s = 0.0f;
     }
 
+    return true;
+}
+
+uint16_t Servo_Enc_GetAbzCnt(void)
+{
+    return s_abz_cnt;
+}
+
+bool Servo_Enc_ReadAbsSnapshot(uint16_t *out_spi_raw, uint16_t *out_abz_cnt)
+{
+    /* SPI 与 PWM 共地噪声隔离：开波、故障或硬件 Break 挂起一律拒读 */
+    if ((out_spi_raw == NULL) || (out_abz_cnt == NULL) || (s_enc_init_ok == 0U) ||
+        BSP_Power_IsMoeEnabled() || Servo_Fault_HasAny() || BSP_Power_IsHwBreakPending())
+    {
+        return false;
+    }
+
+    uint16_t spi_raw = 0U;
+    if (!BSP_Encoder_ReadSpiRaw(&spi_raw, SERVO_ENC_SPI_TIMEOUT_US))
+    {
+        s_spi_ok = 0U;
+        s_spi_err_cnt++;
+        return false;
+    }
+    const uint16_t abz_cnt = BSP_Encoder_ReadAbzCnt();
+    /* 读帧后复核：若 SPI 阻塞期间触发 Break/故障、硬件挂起或意外开波，立即判该帧无效 */
+    if (BSP_Power_IsMoeEnabled() || Servo_Fault_HasAny() || BSP_Power_IsHwBreakPending())
+    {
+        return false;
+    }
+
+    s_spi_raw = spi_raw;
+    s_spi_ok = 1U;
+    s_abz_cnt = abz_cnt;
+    *out_spi_raw = spi_raw;
+    *out_abz_cnt = abz_cnt;
     return true;
 }
 

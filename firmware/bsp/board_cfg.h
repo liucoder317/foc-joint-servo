@@ -43,7 +43,7 @@
 #define BOARD_TIM1_CLK_HZ (170000000.0f) /* TIM1 计数器时钟频率 */
 #define BOARD_PWM_D_MAX (0.90f)          /* 候选调制上限：峰前/峰后各 2.5us 低桥窗口 */
 #define BOARD_I_CMD_MAX_A (2.2f)         /*统一电流指令上限（低于3.0A 软过流）*/
-#define BOARD_STATIC_MAX_V (0.6f)        /* 门禁1 静态固定矢量测试电压硬上限(V) */
+#define BOARD_STATIC_MAX_V (0.9f)        /* 静态固定矢量电压硬上限(V)；扣 0.29 V 死区后堵转约 1.9 A，低于 3 A 软过流 */
 #define BOARD_SCOPE_FRAMES (256U)        /* 256 帧 @20 khz = 12.8ms*/
 
 /* 锁轴电流环实测辨识默认参数（500 Hz 带宽：实测 L_eff ≈ 350 uH, R_eff = 0.317 Ohm）与调试安全限幅 */
@@ -98,5 +98,23 @@
 #define BOARD_ENC_FREEZE_MS (200U)        /* 高转矩-零速冻结持续时间 (ms) */
 #define BOARD_M42_OVERSPEED_RPM (1500.0f) /* M4.2 超速保护线 (rpm，M4.3 放宽至 3000 rpm) */
 #define BOARD_ENC_OVERSPEED_TICKS (3U)    /* 1 kHz 测速连续超限拍数（3 ms）触发封波 */
+
+/* M4.2 电零位自动标定：STATIC_VEC 开环矢量先后从 -30° / +30° 电角斜坡逼近 0°，
+ * 两侧锁定位置取中点抵消摩擦滞后；封波静置后读 SPI 绝对角并用 ABZ 增量折算回锁定点 */
+#define BOARD_ZCAL_VD_DEFAULT_V (0.90f)      /* 默认标定矢量电压 (V)，运行时再受 BOARD_STATIC_MAX_V 限幅；0.5/0.6 V 实测摩擦滞后过大 */
+#define BOARD_ZCAL_SIDE_RAD (0.52359878f)    /* 两侧预置电角 30° (rad) */
+#define BOARD_ZCAL_START_TIMEOUT_MS (50U)    /* 置开波请求后等待进入 RUNNING 的上限 (ms) */
+#define BOARD_ZCAL_PREPOS_MS (400U)          /* 每侧预置角静置时间 (ms) */
+#define BOARD_ZCAL_RAMP_MS (400U)            /* 每侧 30° -> 0° 斜坡时间 (ms) */
+#define BOARD_ZCAL_HOLD_MS (500U)            /* 每侧 0° 保持时间 (ms) */
+#define BOARD_ZCAL_SETTLE_WIN_MS (100U)      /* 保持段末尾静止判定窗 (ms) */
+#define BOARD_ZCAL_SETTLE_ABZ (2)            /* 静止判定窗内允许 ABZ 变化 (格) */
+#define BOARD_ZCAL_TRAVEL_MIN_ABZ (35)       /* 斜坡段转子位移下限 (格)；理论 30°/4 对极 = 85.3 格，有摩擦时约 85 - spread */
+#define BOARD_ZCAL_TRAVEL_MAX_ABZ (120)      /* 斜坡段转子位移上限 (格) */
+#define BOARD_ZCAL_MAX_SPREAD_ABZ (32)       /* 两侧锁定位置差上限 (格)，32 格 = 2.8° 机械 = 11.3° 电角，由中点抵消 */
+#define BOARD_ZCAL_RELEASE_MS (150U)         /* 封波后转子静置时间 (ms) */
+#define BOARD_ZCAL_SAMPLES (16U)             /* 封波后 SPI + ABZ 快照帧数 */
+#define BOARD_ZCAL_SAMPLE_GAP_MS (2U)        /* 快照间隔 (ms) */
+#define BOARD_ZCAL_MAX_SAMPLE_SPAN_SPI (64U) /* 折算到锁定点后的快照极差上限 (SPI 计数，= 4 ABZ 格) */
 
 #endif                                    /* BOARD_CFG_H */
