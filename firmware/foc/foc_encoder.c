@@ -1,9 +1,33 @@
 #include "foc_encoder.h"
 #include <math.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 static const float FOC_ENCODER_TWO_PI = 6.2831853071795864769f;
+
+/* 32 位无符号饱和加法：先判余量，杜绝溢出回绕 */
+static uint32_t encoder_sat_add_u32(uint32_t a, uint32_t b)
+{
+    if (b > (UINT32_MAX - a))
+    {
+        return UINT32_MAX;
+    }
+    return a + b;
+}
+
+/* 仅清零软 M/T 运行期计数与标志（保留 mt_configured 与配置阈值） */
+static void encoder_clear_mt_runtime(FocEncoder_t *enc)
+{
+    enc->mt_anchor_valid = false;
+    enc->mt_edge_seen = false;
+    enc->mt_timed_out = false;
+    enc->mt_anchor_counts = 0;
+    enc->mt_last_edge_counts = 0;
+    enc->mt_ticks_since_anchor = 0U;
+    enc->mt_edge_interval_ticks = 0U;
+    enc->mt_ticks_since_last_edge = 0U;
+}
 
 /* 根据累计格数与零点偏移，更新 [0, 2π) 机械角度和电角度 */
 static void encoder_update_angles(FocEncoder_t *enc)
@@ -61,6 +85,8 @@ void FOC_Encoder_Reset(FocEncoder_t *enc, uint16_t raw_cnt)
     enc->speed_raw_rad_s = 0.0f;
 
     enc->speed_rad_s = 0.0f;
+
+    encoder_clear_mt_runtime(enc);
 
     encoder_update_angles(enc);
 }
@@ -249,4 +275,259 @@ uint8_t FOC_Encoder_Crc4Itu(uint16_t angle_12bit)
         }
     }
     return (uint8_t)reverse_bits(data & 0x0FUL, 4U);
+}
+
+bool FOC_Encoder_ConfigMt(FocEncoder_t *enc, uint32_t timeout_ticks, uint32_t max_dt_ticks)
+{
+    if ((enc == NULL) || (!enc->initialized) ||
+        (timeout_ticks == 0U) || (max_dt_ticks == 0U) || (max_dt_ticks > timeout_ticks))
+    {
+        return false;
+    }
+
+    enc->mt_timeout_ticks = timeout_ticks;
+    enc->mt_max_dt_ticks = max_dt_ticks;
+    enc->mt_configured = true;
+    FOC_Encoder_ResetSpeedState(enc);
+    return true;
+}
+
+void FOC_Encoder_ResetSpeedState(FocEncoder_t *enc)
+{
+    if ((enc == NULL) || (!enc->initialized))
+    {
+        return;
+    }
+
+    enc->last_speed_counts = enc->total_counts;
+    enc->speed_raw_rad_s = 0.0f;
+    enc->speed_rad_s = 0.0f;
+    encoder_clear_mt_runtime(enc);
+}
+
+bool FOC_Encoder_UpdateAngleCheckedMt(FocEncoder_t *enc,
+                                      uint16_t raw_cnt,
+                                      uint16_t max_delta,
+                                      uint32_t dt_ticks)
+{
+    if ((enc == NULL) || (!enc->initialized) || (!enc->mt_configured) ||
+        (max_delta == 0U) || (max_delta > 32767U) ||
+        (dt_ticks == 0U) || (dt_ticks > enc->mt_max_dt_ticks))
+    {
+        return false;
+    }
+
+    const int16_t delta_raw = (int16_t)(uint16_t)(raw_cnt - enc->last_raw_cnt);
+    const int32_t abs_delta = (delta_raw >= 0) ? (int32_t)delta_raw : -(int32_t)delta_raw;
+    if (abs_delta > (int32_t)max_delta)
+    {
+        return false;
+    }
+
+    const int64_t delta_counts = (int64_t)delta_raw * (int64_t)enc->cfg.dir;
+    enc->last_raw_cnt = raw_cnt;
+    enc->total_counts += delta_counts;
+    encoder_update_angles(enc);
+
+    /* 软 M/T 边沿记账（纯整数零浮点）：覆盖旧静默前先判整数拍超时断档 */
+    if (!enc->mt_anchor_valid)
+    {
+        if (delta_counts != 0)
+        {
+            enc->mt_anchor_counts = enc->total_counts;
+            enc->mt_last_edge_counts = enc->total_counts;
+            enc->mt_ticks_since_anchor = 0U;
+            enc->mt_edge_interval_ticks = 0U;
+            enc->mt_ticks_since_last_edge = 0U;
+            enc->mt_anchor_valid = true;
+            enc->mt_edge_seen = false;
+        }
+    }
+    else
+    {
+        const uint32_t next_idle = encoder_sat_add_u32(enc->mt_ticks_since_last_edge, dt_ticks);
+        if (next_idle >= enc->mt_timeout_ticks)
+        {
+            enc->mt_timed_out = true;
+            if (delta_counts != 0)
+            {
+                /* 超时同拍恰好来新边沿：仅以该边沿重锚，不拿停机前旧锚点估速 */
+                enc->mt_anchor_counts = enc->total_counts;
+                enc->mt_last_edge_counts = enc->total_counts;
+                enc->mt_ticks_since_anchor = 0U;
+                enc->mt_edge_interval_ticks = 0U;
+                enc->mt_ticks_since_last_edge = 0U;
+                enc->mt_anchor_valid = true;
+                enc->mt_edge_seen = false;
+            }
+            else
+            {
+                enc->mt_anchor_valid = false;
+                enc->mt_edge_seen = false;
+                enc->mt_ticks_since_anchor = 0U;
+                enc->mt_edge_interval_ticks = 0U;
+                enc->mt_ticks_since_last_edge = 0U;
+            }
+        }
+        else
+        {
+            enc->mt_ticks_since_anchor = encoder_sat_add_u32(enc->mt_ticks_since_anchor, dt_ticks);
+            if (delta_counts != 0)
+            {
+                enc->mt_last_edge_counts = enc->total_counts;
+                enc->mt_edge_interval_ticks = enc->mt_ticks_since_anchor;
+                enc->mt_ticks_since_last_edge = 0U;
+                enc->mt_edge_seen = true;
+            }
+            else
+            {
+                enc->mt_ticks_since_last_edge = next_idle;
+            }
+        }
+    }
+
+    return true;
+}
+
+bool FOC_Encoder_UpdateSpeedMt(FocEncoder_t *enc, float fast_ts_s)
+{
+    if ((enc == NULL) || (!enc->initialized) || (!enc->mt_configured) ||
+        !isfinite(fast_ts_s) || (fast_ts_s <= 0.0f) ||
+        !isfinite(enc->speed_raw_rad_s) || !isfinite(enc->speed_rad_s))
+    {
+        return false;
+    }
+
+    const float cpr_f = (float)enc->cfg.cpr;
+    const float alpha = enc->cfg.speed_lpf_alpha;
+    const bool timed_out = enc->mt_timed_out;
+
+    bool next_edge_seen = enc->mt_edge_seen;
+    int64_t next_anchor_counts = enc->mt_anchor_counts;
+    uint32_t next_ticks_since_anchor = enc->mt_ticks_since_anchor;
+    uint32_t next_edge_interval_ticks = enc->mt_edge_interval_ticks;
+
+    float speed_raw = timed_out ? 0.0f : enc->speed_raw_rad_s;
+    const float lpf_base = timed_out ? 0.0f : enc->speed_rad_s;
+    bool clear_lpf_direct = false;
+
+    if (enc->mt_anchor_valid && enc->mt_edge_seen)
+    {
+        if (enc->mt_edge_interval_ticks == 0U)
+        {
+            return false;
+        }
+        if (enc->mt_edge_interval_ticks == UINT32_MAX)
+        {
+            /* 拍数已饱和：清零速度与 LPF，并以末次边沿重锚 */
+            speed_raw = 0.0f;
+            clear_lpf_direct = true;
+            next_anchor_counts = enc->mt_last_edge_counts;
+            next_ticks_since_anchor = enc->mt_ticks_since_last_edge;
+            next_edge_interval_ticks = 0U;
+            next_edge_seen = false;
+        }
+        else
+        {
+            const float dt_edge = (float)enc->mt_edge_interval_ticks * fast_ts_s;
+            const float denom = cpr_f * dt_edge;
+            if (!isfinite(dt_edge) || (dt_edge <= 0.0f) ||
+                !isfinite(denom) || (denom <= 0.0f))
+            {
+                return false;
+            }
+            const int64_t delta_counts = enc->mt_last_edge_counts - enc->mt_anchor_counts;
+            const float num = (float)delta_counts * FOC_ENCODER_TWO_PI;
+            if (!isfinite(num))
+            {
+                return false;
+            }
+            speed_raw = num / denom;
+            if (!isfinite(speed_raw))
+            {
+                return false;
+            }
+
+            /* 若末次边沿距结算已有静默拍，再施加 1/T 上界同号截断 */
+            if (enc->mt_ticks_since_last_edge > 0U)
+            {
+                const float dt_idle = (float)enc->mt_ticks_since_last_edge * fast_ts_s;
+                const float denom_idle = cpr_f * dt_idle;
+                if (!isfinite(dt_idle) || (dt_idle <= 0.0f) ||
+                    !isfinite(denom_idle) || (denom_idle <= 0.0f))
+                {
+                    return false;
+                }
+                const float w_max = FOC_ENCODER_TWO_PI / denom_idle;
+                if (!isfinite(w_max))
+                {
+                    return false;
+                }
+                if (fabsf(speed_raw) > w_max)
+                {
+                    speed_raw = (speed_raw >= 0.0f) ? w_max : -w_max;
+                }
+            }
+
+            /* 推进锚点并保留跨窗余拍 */
+            next_anchor_counts = enc->mt_last_edge_counts;
+            next_ticks_since_anchor = enc->mt_ticks_since_last_edge;
+            next_edge_interval_ticks = 0U;
+            next_edge_seen = false;
+        }
+    }
+    else if (enc->mt_anchor_valid)
+    {
+        if (timed_out)
+        {
+            speed_raw = 0.0f;
+            clear_lpf_direct = true;
+        }
+        else if (enc->mt_ticks_since_anchor > 0U)
+        {
+            const float dt_idle = (float)enc->mt_ticks_since_anchor * fast_ts_s;
+            const float denom_idle = cpr_f * dt_idle;
+            if (!isfinite(dt_idle) || (dt_idle <= 0.0f) ||
+                !isfinite(denom_idle) || (denom_idle <= 0.0f))
+            {
+                return false;
+            }
+            const float w_max = FOC_ENCODER_TWO_PI / denom_idle;
+            if (!isfinite(w_max))
+            {
+                return false;
+            }
+            if (fabsf(speed_raw) > w_max)
+            {
+                speed_raw = (speed_raw >= 0.0f) ? w_max : -w_max;
+            }
+        }
+    }
+    else
+    {
+        speed_raw = 0.0f;
+        if (timed_out)
+        {
+            clear_lpf_direct = true;
+        }
+    }
+
+    const float speed_filt = clear_lpf_direct
+                                 ? 0.0f
+                                 : (lpf_base + (alpha * (speed_raw - lpf_base)));
+    if (!isfinite(speed_raw) || !isfinite(speed_filt))
+    {
+        return false;
+    }
+
+    /* 全部中间量校验通过后统一提交，失败不留半更新 */
+    enc->mt_edge_seen = next_edge_seen;
+    enc->mt_timed_out = false;
+    enc->mt_anchor_counts = next_anchor_counts;
+    enc->mt_ticks_since_anchor = next_ticks_since_anchor;
+    enc->mt_edge_interval_ticks = next_edge_interval_ticks;
+    enc->last_speed_counts = enc->total_counts;
+    enc->speed_raw_rad_s = speed_raw;
+    enc->speed_rad_s = speed_filt;
+    return true;
 }

@@ -28,6 +28,19 @@ typedef struct
     float elec_angle_rad;  /* 当前电角度（给 Park/反 Park 用，归一化到 [0, 2π)，单位：rad） */
     float speed_raw_rad_s; /* 滤波前的原始机械角速度（调试对比用，单位：rad/s） */
     float speed_rad_s;     /* 一阶低通滤波后的机械角速度（喂给速度环 PI 用，单位：rad/s） */
+
+    /* 软 M/T 测速配置与状态（20 kHz 边沿记账纯整数零浮点，1 kHz 慢环执行浮点换算与超时清零） */
+    bool mt_configured;                /* 是否已通过 FOC_Encoder_ConfigMt 完成合法配置 */
+    bool mt_anchor_valid;              /* 是否已建立有效 M/T 测速锚点（停机超时或复位后为 false） */
+    bool mt_edge_seen;                 /* 自当前锚点以来是否已捕获到至少一次脉冲边沿 */
+    bool mt_timed_out;                 /* 快环是否已触发整数拍超时断档（慢环结算清 raw/LPF 后消费） */
+    uint32_t mt_timeout_ticks;         /* 无脉冲断档归零超时阈值（单位：快环拍，须 >= 1，如 1000=50 ms） */
+    uint32_t mt_max_dt_ticks;          /* 单次快环采样允许的最大跨拍数（单位：拍，须满足 1 <= max_dt <= timeout） */
+    int64_t mt_anchor_counts;          /* 当前测速锚点处的累计总格数（单位：格） */
+    int64_t mt_last_edge_counts;       /* 最近一次脉冲边沿处的累计总格数（单位：格） */
+    uint32_t mt_ticks_since_anchor;    /* 距当前锚点累计经过的快环拍数（饱和至 UINT32_MAX，单位：拍） */
+    uint32_t mt_edge_interval_ticks;   /* 锚点到最近一次边沿的精确快环拍数（单位：拍） */
+    uint32_t mt_ticks_since_last_edge; /* 距最近一次边沿已静默的快环拍数（饱和至 UINT32_MAX，单位：拍） */
 } FocEncoder_t;
 
 /**
@@ -106,4 +119,53 @@ bool FOC_Encoder_CircularMean(const uint16_t *samples,
  * @return 4 位 CRC-4 校验码（范围 0x0~0xF；原厂向量 0x0FF->0x2，0x3EB->0x7）
  */
 uint8_t FOC_Encoder_Crc4Itu(uint16_t angle_12bit);
+
+/**
+ * @brief  配置软 M/T 测速整数拍参数并重置测速运行态（须在 FOC_Encoder_Init 之后调用）
+ * @param  enc            编码器运行状态结构体指针
+ * @param  timeout_ticks  无脉冲超时断档拍数（单位：快环拍，须 >= 1，如 20 kHz 下 1000 对应精确 50 ms）
+ * @param  max_dt_ticks   单次快环采样允许的最大跨拍数（单位：拍，须满足 1 <= max_dt_ticks <= timeout_ticks）
+ * @return true 表示配置合法并已清零测速运行态；false 表示参数非法（不修改任何状态）
+ */
+bool FOC_Encoder_ConfigMt(FocEncoder_t *enc, uint32_t timeout_ticks, uint32_t max_dt_ticks);
+
+/**
+ * @brief  仅清零测速与软 M/T 运行状态（保留累计位置、机械/电角度、零点偏移与 M/T 配置参数）
+ * @param  enc  编码器运行状态结构体指针
+ */
+void FOC_Encoder_ResetSpeedState(FocEncoder_t *enc);
+
+/**
+ * @brief  带单拍跳变与断档上限校验的角度更新，并执行纯整数软 M/T 边沿记账（20 kHz 快环每拍调用）
+ * @note   软 M/T 边沿记账路径纯整数零浮点（角度刷新仍照旧计算机械/电角度浮点值）；
+ *         dt_ticks 为距上次成功接收 ABZ 样本的快环拍数（正常 1，漏采 1 拍传 2）；
+ *         覆盖旧静默前先判 next_idle >= mt_timeout_ticks：命中则置 mt_timed_out=true，
+ *         同拍若有新边沿仅以该边沿重锚（mt_edge_seen=false），不拿停机前旧锚点估速；
+ *         饱和加法须先判余量防 32 位回绕；任一校验失败返回 false 且状态完全不变。
+ * @param  enc        编码器运行状态结构体指针（须已完成 Init 与 ConfigMt）
+ * @param  raw_cnt    当前 16 位原始计数值（范围 0~65535，单位：格）
+ * @param  max_delta  单拍允许的最大原始步长（须满足 1 <= max_delta <= 32767）
+ * @param  dt_ticks   距上次成功采样的快环拍数（须满足 1 <= dt_ticks <= enc->mt_max_dt_ticks）
+ * @return true 表示正常落账并刷新角度与 M/T 状态；false 表示参数非法、断档超限或单拍跳变
+ */
+bool FOC_Encoder_UpdateAngleCheckedMt(FocEncoder_t *enc,
+                                      uint16_t raw_cnt,
+                                      uint16_t max_delta,
+                                      uint32_t dt_ticks);
+
+/**
+ * @brief  软 M/T 计算机械角速度并执行一阶低通滤波（1 kHz 慢环每拍调用）
+ * @note   若快环已置 mt_timed_out=true：清零 speed_raw_rad_s 与 speed_rad_s（LPF），若同窗重锚后
+ *         又捕获到新边沿则以 0.0f 为 LPF 初值计算新速度；
+ *         若 mt_edge_seen && mt_edge_interval_ticks == UINT32_MAX（拍数已饱和）：清零 speed_raw_rad_s
+ *         与 speed_rad_s，并推进锚点到 mt_last_edge_counts 后返回 true；
+ *         有新边沿时按真实边沿间隔换算，并对末次边沿距今静默拍施加 1/T 上界同号截断后推进锚点
+ *         （mt_ticks_since_anchor = mt_ticks_since_last_edge，不丢跨窗余拍）；
+ *         无新边沿时按距锚点静默拍施加 1/T 上界同号衰减；
+ *         提交前须确认分母非零且所有中间量均为有限数，失败返回 false 且不留半更新。
+ * @param  enc        编码器运行状态结构体指针（须已完成 Init 与 ConfigMt）
+ * @param  fast_ts_s  快环单拍时间步长（单位：s，20 kHz 下为 50e-6 s，须 > 0）
+ * @return true 表示更新成功；false 表示未初始化/未配置、参数非法或中间量非有限
+ */
+bool FOC_Encoder_UpdateSpeedMt(FocEncoder_t *enc, float fast_ts_s);
 #endif /* FOC_ENCODER_H */

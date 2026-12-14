@@ -9,9 +9,12 @@
 
 #include <float.h>
 #include <math.h>
+#include <stdint.h>
 
 #define TEST_PI (3.14159265358979323846f)
 #define TEST_TWO_PI (6.28318530717958647692f)
+#define TEST_RAD_S_TO_RPM (9.5492965855137201f)
+#define TEST_RPM_TO_RAD_S (0.10471975511965977f)
 #define TEST_SQRT3_DIV2 (0.86602540378443864676f)
 #define TEST_INV_SQRT3 (0.57735026918962576451f)
 
@@ -1199,6 +1202,655 @@ static void test_encoder_crc4_itu_and_rotating_deadtime_signs(void)
     }
 }
 
+static void assert_regen_invalid_zero_out(FocRegenLimiterOut_t r)
+{
+    ASSERT_TRUE(!r.valid);
+    ASSERT_TRUE(!r.bus_high);
+    ASSERT_TRUE(!r.regen_clamped);
+    ASSERT_FLOAT_NEAR(r.iq_min, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(r.iq_max, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(r.iq_effective, 0.0f, 0.0f);
+}
+
+static void test_encoder_mt_low_high_speed_missed_tick_and_reset(void)
+{
+    FocEncoder_t enc;
+    FocEncoder_t uninit_enc = {0};
+    const FocEncoderCfg_t cfg = {
+        .cpr = 4096U,
+        .pole_pairs = 4U,
+        .dir = 1,
+        .speed_lpf_alpha = 1.0f
+    };
+    const float fast_ts_s = 50e-6f;
+    const float rpm_per_cnt_tick = 60.0f / (4096.0f * fast_ts_s); /* 292.96875 rpm */
+
+    /* 1. 配置守卫与未配置调用拦截 */
+    ASSERT_TRUE(!FOC_Encoder_ConfigMt(NULL, 1000U, 4U));
+    ASSERT_TRUE(!FOC_Encoder_ConfigMt(&uninit_enc, 1000U, 4U));
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg, 100U));
+    ASSERT_TRUE(!FOC_Encoder_UpdateAngleCheckedMt(&enc, 101U, 64U, 1U));
+    ASSERT_TRUE(!FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_TRUE(!FOC_Encoder_ConfigMt(&enc, 0U, 1U));
+    ASSERT_TRUE(!FOC_Encoder_ConfigMt(&enc, 1000U, 0U));
+    ASSERT_TRUE(!FOC_Encoder_ConfigMt(&enc, 10U, 11U));
+    ASSERT_TRUE(!enc.mt_configured);
+    ASSERT_TRUE(FOC_Encoder_ConfigMt(&enc, 1000U, 4U));
+    ASSERT_TRUE(enc.mt_configured);
+
+    /* 2. 低速 5 rpm（边沿间隔 58/59 拍）：静默 1 ms 窗内保持估速不掉零 */
+    uint16_t raw = 100U;
+    /* 首边建锚（第 1 拍 +1 格） */
+    raw = (uint16_t)(raw + 1U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s, 0.0f, 1e-6f);
+
+    /* 经过 59 拍后到达第 2 边（4.96557 rpm），随后 40 拍（2 个 1 ms 窗）无脉冲仍不掉零 */
+    for (uint32_t k = 1U; k <= 58U; k++)
+    {
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    }
+    raw = (uint16_t)(raw + 1U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s * TEST_RAD_S_TO_RPM, rpm_per_cnt_tick / 59.0f, 1e-3f);
+
+    for (uint32_t win = 0U; win < 2U; win++)
+    {
+        for (uint32_t k = 0U; k < 20U; k++)
+        {
+            ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+        }
+        ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+        ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s * TEST_RAD_S_TO_RPM, rpm_per_cnt_tick / 59.0f, 1e-3f);
+    }
+
+    /* 再经 18 拍（总间隔 58 拍）到达第 3 边 -> 5.05118 rpm */
+    for (uint32_t k = 1U; k <= 17U; k++)
+    {
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    }
+    raw = (uint16_t)(raw + 1U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s * TEST_RAD_S_TO_RPM, rpm_per_cnt_tick / 58.0f, 1e-3f);
+
+    /* 3. 中速 100 rpm 跨窗余拍衔接：第 18 拍末边留 2 拍余量，下一窗第 39 拍精确凑 21 拍 */
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg, 0U));
+    ASSERT_TRUE(FOC_Encoder_ConfigMt(&enc, 1000U, 4U));
+    raw = 1U;
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U)); /* 建立第 0 拍锚点 */
+    for (uint32_t t = 1U; t <= 20U; t++)
+    {
+        if ((t % 3U) == 0U)
+        {
+            raw = (uint16_t)(raw + 1U); /* 边沿落在 3,6,9,12,15,18 共 6 格 */
+        }
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    }
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s * TEST_RAD_S_TO_RPM, (6.0f / 18.0f) * rpm_per_cnt_tick, 1e-3f);
+    ASSERT_TRUE(enc.mt_ticks_since_anchor == 2U);
+
+    for (uint32_t t = 21U; t <= 40U; t++)
+    {
+        if ((t % 3U) == 0U)
+        {
+            raw = (uint16_t)(raw + 1U); /* 边沿落在 21..39 共 7 格，间隔 21 拍 */
+        }
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    }
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s * TEST_RAD_S_TO_RPM, (7.0f / 21.0f) * rpm_per_cnt_tick, 1e-3f);
+    ASSERT_TRUE(enc.mt_ticks_since_anchor == 1U);
+
+    /* 4. 高速 3000 rpm（含 16 位回绕）与第 20 拍漏采（第 21 拍传 dt_ticks=2） */
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg, 65450U));
+    ASSERT_TRUE(FOC_Encoder_ConfigMt(&enc, 1000U, 4U));
+    raw = 65460U;
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U)); /* 锚点 */
+    for (uint32_t t = 1U; t <= 19U; t++)
+    {
+        raw = (uint16_t)(raw + 10U);
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    }
+    raw = (uint16_t)(raw + 15U); /* 20 拍共 205 格 -> 3002.93 rpm */
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s * TEST_RAD_S_TO_RPM, (205.0f / 20.0f) * rpm_per_cnt_tick, 1e-2f);
+
+    /* 下一窗第 20 拍漏采，第 21 拍补进 dt_ticks=2（21 拍共 210 格 -> 精确 2929.69 rpm） */
+    for (uint32_t t = 1U; t <= 19U; t++)
+    {
+        raw = (uint16_t)(raw + 10U);
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    }
+    raw = (uint16_t)(raw + 20U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 2U));
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s * TEST_RAD_S_TO_RPM, (210.0f / 21.0f) * rpm_per_cnt_tick, 1e-2f);
+
+    /* 5. 非法 dt_ticks（0 或超 max_dt_ticks=4）与单拍跳变拒收且不改任何状态 */
+    const uint16_t saved_raw = enc.last_raw_cnt;
+    const int64_t saved_total = enc.total_counts;
+    const uint32_t saved_anchor_ticks = enc.mt_ticks_since_anchor;
+    const uint32_t saved_idle_ticks = enc.mt_ticks_since_last_edge;
+    ASSERT_TRUE(!FOC_Encoder_UpdateAngleCheckedMt(&enc, (uint16_t)(raw + 1U), 64U, 0U));
+    ASSERT_TRUE(!FOC_Encoder_UpdateAngleCheckedMt(&enc, (uint16_t)(raw + 1U), 64U, 5U));
+    ASSERT_TRUE(!FOC_Encoder_UpdateAngleCheckedMt(&enc, (uint16_t)(raw + 65U), 64U, 1U));
+    ASSERT_TRUE(!FOC_Encoder_UpdateAngleCheckedMt(&enc, (uint16_t)(raw + 1U), 0U, 1U));
+    ASSERT_TRUE(!FOC_Encoder_UpdateAngleCheckedMt(&enc, (uint16_t)(raw + 1U), 32768U, 1U));
+    ASSERT_TRUE(enc.last_raw_cnt == saved_raw);
+    ASSERT_TRUE(enc.total_counts == saved_total);
+    ASSERT_TRUE(enc.mt_ticks_since_anchor == saved_anchor_ticks);
+    ASSERT_TRUE(enc.mt_ticks_since_last_edge == saved_idle_ticks);
+
+    /* 6. ResetSpeedState 仅清测速运行态，保留位置、角度、零偏与 M/T 配置 */
+    ASSERT_TRUE(FOC_Encoder_SetZeroOffset(&enc, 512));
+    const float saved_mech = enc.mech_angle_rad;
+    const float saved_elec = enc.elec_angle_rad;
+    FOC_Encoder_ResetSpeedState(&enc);
+    ASSERT_TRUE(enc.total_counts == saved_total);
+    ASSERT_TRUE(enc.last_raw_cnt == saved_raw);
+    ASSERT_TRUE(enc.zero_offset_counts == 512);
+    ASSERT_FLOAT_NEAR(enc.mech_angle_rad, saved_mech, 0.0f);
+    ASSERT_FLOAT_NEAR(enc.elec_angle_rad, saved_elec, 0.0f);
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(enc.speed_rad_s, 0.0f, 0.0f);
+    ASSERT_TRUE(enc.mt_configured);
+    ASSERT_TRUE(enc.mt_timeout_ticks == 1000U);
+    ASSERT_TRUE(enc.mt_max_dt_ticks == 4U);
+    ASSERT_TRUE(!enc.mt_anchor_valid);
+    ASSERT_TRUE(!enc.mt_edge_seen);
+    ASSERT_TRUE(!enc.mt_timed_out);
+
+    /* Reset 同样清空 M/T 运行态并保留零偏与 M/T 配置 */
+    raw = (uint16_t)(raw + 1U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    ASSERT_TRUE(enc.mt_anchor_valid);
+    FOC_Encoder_Reset(&enc, 200U);
+    ASSERT_TRUE(enc.zero_offset_counts == 512);
+    ASSERT_TRUE(enc.mt_configured);
+    ASSERT_TRUE(!enc.mt_anchor_valid);
+    ASSERT_TRUE(!enc.mt_edge_seen);
+    ASSERT_TRUE(!enc.mt_timed_out);
+}
+
+static void test_encoder_mt_timeout_reanchor_envelope_reversal_and_sat(void)
+{
+    FocEncoder_t enc;
+    const FocEncoderCfg_t cfg_lpf = {
+        .cpr = 4096U,
+        .pole_pairs = 4U,
+        .dir = 1,
+        .speed_lpf_alpha = 0.25f
+    };
+    const FocEncoderCfg_t cfg_raw = {
+        .cpr = 4096U,
+        .pole_pairs = 4U,
+        .dir = 1,
+        .speed_lpf_alpha = 1.0f
+    };
+    const float fast_ts_s = 50e-6f;
+    const float rpm_per_cnt_tick = 60.0f / (4096.0f * fast_ts_s); /* 292.96875 rpm */
+
+    /* 1. 精确整数拍超时边界 999 / 1000 / 1001（避开 1000*50e-6f < 0.05f 浮点误差） */
+    /* 1a. 第 999 拍来边：未超时，正常算出 292.96875 / 999 = 0.29326 rpm */
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg_lpf, 0U));
+    ASSERT_TRUE(FOC_Encoder_ConfigMt(&enc, 1000U, 4U));
+    uint16_t raw = 1U;
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    for (uint32_t k = 1U; k <= 998U; k++)
+    {
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    }
+    raw = (uint16_t)(raw + 1U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    ASSERT_TRUE(!enc.mt_timed_out);
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s * TEST_RAD_S_TO_RPM, rpm_per_cnt_tick / 999.0f, 1e-4f);
+    ASSERT_TRUE(enc.speed_rad_s > 0.0f);
+
+    /* 1b. 第 1000 拍刚好来新边沿：必须先判超时断档并仅以本拍重锚，raw 与 LPF 同时清零 */
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg_lpf, 0U));
+    ASSERT_TRUE(FOC_Encoder_ConfigMt(&enc, 1000U, 4U));
+    raw = 1U;
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    raw = (uint16_t)(raw + 10U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_TRUE(enc.speed_rad_s > 10.0f);
+
+    for (uint32_t k = 1U; k <= 999U; k++)
+    {
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+        if (k == 980U)
+        {
+            ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+            ASSERT_TRUE(enc.mt_anchor_valid);
+        }
+    }
+    /* 第 1000 拍来 1 格：不得报 0.293 rpm，应清 raw/LPF 为 0 且仅重锚 */
+    raw = (uint16_t)(raw + 1U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    ASSERT_TRUE(enc.mt_timed_out);
+    ASSERT_TRUE(enc.mt_anchor_valid);
+    ASSERT_TRUE(!enc.mt_edge_seen);
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(enc.speed_rad_s, 0.0f, 0.0f);
+    ASSERT_TRUE(!enc.mt_timed_out);
+
+    /* 重锚后再过 10 拍来第 2 边，立即恢复准确测速 */
+    for (uint32_t k = 1U; k <= 9U; k++)
+    {
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    }
+    raw = (uint16_t)(raw + 1U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s * TEST_RAD_S_TO_RPM, rpm_per_cnt_tick / 10.0f, 1e-3f);
+
+    /* 1c. 第 1000/1001 拍无脉冲彻底超时，且同窗内先超时重锚再收第 2 边时 LPF 从 0 起步 */
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg_lpf, 0U));
+    ASSERT_TRUE(FOC_Encoder_ConfigMt(&enc, 1000U, 4U));
+    raw = 1U;
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    raw = (uint16_t)(raw + 10U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    for (uint32_t k = 1U; k <= 1001U; k++)
+    {
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    }
+    ASSERT_TRUE(!enc.mt_anchor_valid);
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(enc.speed_rad_s, 0.0f, 0.0f);
+
+    /* 同窗内第 1000 拍超时重锚 + 第 1010 拍第 2 边 -> LPF 必须按 0.0f 初值算（0.25 * raw） */
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg_lpf, 0U));
+    ASSERT_TRUE(FOC_Encoder_ConfigMt(&enc, 1000U, 4U));
+    raw = 1U;
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    raw = (uint16_t)(raw + 20U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    for (uint32_t k = 1U; k <= 999U; k++)
+    {
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    }
+    raw = (uint16_t)(raw + 1U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U)); /* 第 1000 拍重锚 */
+    for (uint32_t k = 1U; k <= 9U; k++)
+    {
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    }
+    raw = (uint16_t)(raw + 1U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U)); /* 第 1010 拍第 2 边 */
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    const float exp_raw_10 = (rpm_per_cnt_tick / 10.0f) * TEST_RPM_TO_RAD_S;
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s, exp_raw_10, 1e-3f);
+    ASSERT_FLOAT_NEAR(enc.speed_rad_s, 0.25f * exp_raw_10, 1e-3f);
+
+    /* 2. 正/反转突发急停 1/T 上界包络衰减（保留原符号）与窗内早边静默截断 */
+    const int16_t dirs[2] = {1, -1};
+    for (int d = 0; d < 2; d++)
+    {
+        const float sign = (float)dirs[d];
+        ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg_raw, 1000U));
+        ASSERT_TRUE(FOC_Encoder_ConfigMt(&enc, 1000U, 4U));
+        raw = (uint16_t)(1000 + (dirs[d] * 3));
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+        for (uint32_t k = 0U; k < 20U; k++)
+        {
+            raw = (uint16_t)((int32_t)raw + (dirs[d] * 3));
+            ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+        }
+        ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+        ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s * TEST_RAD_S_TO_RPM, sign * 3.0f * rpm_per_cnt_tick, 1e-2f);
+
+        /* 急停静默 20 拍 (1 ms) -> 同号压至 ±14.6484 rpm；静默 40 拍 (2 ms) -> ±7.3242 rpm */
+        for (uint32_t k = 0U; k < 20U; k++)
+        {
+            ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+        }
+        ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+        ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s * TEST_RAD_S_TO_RPM, sign * (rpm_per_cnt_tick / 20.0f), 1e-3f);
+
+        for (uint32_t k = 0U; k < 20U; k++)
+        {
+            ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+        }
+        ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+        ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s * TEST_RAD_S_TO_RPM, sign * (rpm_per_cnt_tick / 40.0f), 1e-3f);
+    }
+
+    /* 窗内第 2 拍有 +6 格高速边沿，随后 18 拍静默 -> 必须按 18 拍上界截断至 16.276 rpm */
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg_raw, 0U));
+    ASSERT_TRUE(FOC_Encoder_ConfigMt(&enc, 1000U, 4U));
+    raw = 1U;
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    raw = (uint16_t)(raw + 3U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    raw = (uint16_t)(raw + 3U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    for (uint32_t k = 0U; k < 18U; k++)
+    {
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    }
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s * TEST_RAD_S_TO_RPM, rpm_per_cnt_tick / 18.0f, 1e-3f);
+
+    /* 3. 窗内正反抵消归零、双向换向与 ±1 格持续抖动边界 */
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg_raw, 500U));
+    ASSERT_TRUE(FOC_Encoder_ConfigMt(&enc, 1000U, 4U));
+    raw = 501U;
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U)); /* 锚点 501 */
+    for (uint32_t t = 1U; t <= 20U; t++)
+    {
+        if (t == 5U) { raw = 502U; }
+        if (t == 15U) { raw = 501U; }
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    }
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s, 0.0f, 1e-6f);
+
+    /* 持续 ±1 格抖动（第 19 拍 +1、第 20 拍结算、第 26 拍 -1、第 40 拍结算 -> -20.926 rpm） */
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg_raw, 500U));
+    ASSERT_TRUE(FOC_Encoder_ConfigMt(&enc, 1000U, 4U));
+    raw = 501U;
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    for (uint32_t t = 1U; t <= 20U; t++)
+    {
+        if (t == 19U) { raw = 502U; }
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    }
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s * TEST_RAD_S_TO_RPM, rpm_per_cnt_tick / 19.0f, 1e-3f);
+    for (uint32_t t = 21U; t <= 40U; t++)
+    {
+        if (t == 26U) { raw = 501U; }
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    }
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s * TEST_RAD_S_TO_RPM, -(rpm_per_cnt_tick / 14.0f), 1e-3f);
+
+    /* 4. UINT32_MAX 饱和加法恢复与非法 fast_ts_s 保护不破坏状态 */
+    ASSERT_TRUE(FOC_Encoder_Init(&enc, &cfg_lpf, 10U));
+    ASSERT_TRUE(FOC_Encoder_ConfigMt(&enc, UINT32_MAX, 4U));
+    raw = 11U;
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    enc.mt_ticks_since_anchor = UINT32_MAX - 1U;
+    raw = 12U;
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 2U));
+    ASSERT_TRUE(enc.mt_ticks_since_anchor == UINT32_MAX);
+    ASSERT_TRUE(enc.mt_edge_interval_ticks == UINT32_MAX);
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(enc.speed_rad_s, 0.0f, 0.0f);
+
+    /* 饱和恢复后下一次正常边沿应立刻恢复测速 */
+    for (uint32_t k = 1U; k <= 9U; k++)
+    {
+        ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    }
+    raw = (uint16_t)(raw + 1U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    ASSERT_TRUE(FOC_Encoder_UpdateSpeedMt(&enc, fast_ts_s));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s * TEST_RAD_S_TO_RPM, rpm_per_cnt_tick / 10.0f, 1e-3f);
+
+    const float saved_raw_s = enc.speed_raw_rad_s;
+    const float saved_filt_s = enc.speed_rad_s;
+    const int64_t saved_anchor_c = enc.mt_anchor_counts;
+    ASSERT_TRUE(!FOC_Encoder_UpdateSpeedMt(&enc, 0.0f));
+    ASSERT_TRUE(!FOC_Encoder_UpdateSpeedMt(&enc, -50e-6f));
+    ASSERT_TRUE(!FOC_Encoder_UpdateSpeedMt(&enc, NAN));
+    ASSERT_TRUE(!FOC_Encoder_UpdateSpeedMt(&enc, INFINITY));
+    raw = (uint16_t)(raw + 1U);
+    ASSERT_TRUE(FOC_Encoder_UpdateAngleCheckedMt(&enc, raw, 64U, 1U));
+    ASSERT_TRUE(!FOC_Encoder_UpdateSpeedMt(&enc, 1e-42f));
+    ASSERT_FLOAT_NEAR(enc.speed_raw_rad_s, saved_raw_s, 0.0f);
+    ASSERT_FLOAT_NEAR(enc.speed_rad_s, saved_filt_s, 0.0f);
+    ASSERT_TRUE(enc.mt_anchor_counts == saved_anchor_c);
+}
+
+static void test_speed_pi_asym_projection_freeze_zero_lock_and_guards(void)
+{
+    FocSpeedPi_t pi;
+    FOC_SpeedPi_Init(&pi, 0.05f, 1.0f);
+    const float dt_s = 1e-3f;
+
+    /* 1. 正转限流 [0, 1.5]：越界旧刹车积分 -1.0 A 入口清到 0，驱动积分 +0.4 A 保留 */
+    pi.integral = -1.0f;
+    const FocSpeedPiOut_t fwd_brake = FOC_SpeedPi_StepAsym(&pi, 0.0f, 10.0f, dt_s, 0.0f, 1.5f);
+    ASSERT_TRUE(fwd_brake.valid);
+    ASSERT_TRUE(fwd_brake.saturated);
+    /* P = -0.50, delta_i = -0.01, base = 0.0 -> req = -0.51 -> eff = 0.0, 冻结保持 base = 0.0 */
+    ASSERT_FLOAT_NEAR(fwd_brake.iq_requested, -0.51f, 1e-6f);
+    ASSERT_FLOAT_NEAR(fwd_brake.iq_effective, 0.0f, 1e-6f);
+    ASSERT_FLOAT_NEAR(pi.integral, 0.0f, 1e-6f);
+
+    pi.integral = 0.40f;
+    const FocSpeedPiOut_t fwd_drive = FOC_SpeedPi_StepAsym(&pi, 10.0f, 0.0f, dt_s, 0.0f, 1.5f);
+    ASSERT_TRUE(fwd_drive.valid);
+    ASSERT_TRUE(!fwd_drive.saturated);
+    ASSERT_FLOAT_NEAR(fwd_drive.iq_effective, 0.91f, 1e-6f);
+    ASSERT_FLOAT_NEAR(pi.integral, 0.41f, 1e-6f);
+
+    /* 2. 跨象限硬投影契约验证：P=+0.50, 旧 I=-0.40, dI=+0.01, [0, 1.5] -> req=+0.51, eff=+0.51, I=+0.01 */
+    pi.integral = -0.40f;
+    const FocSpeedPiOut_t cross = FOC_SpeedPi_StepAsym(&pi, 10.0f, 0.0f, dt_s, 0.0f, 1.5f);
+    ASSERT_TRUE(cross.valid);
+    ASSERT_TRUE(!cross.saturated);
+    ASSERT_FLOAT_NEAR(cross.iq_requested, 0.51f, 1e-6f);
+    ASSERT_FLOAT_NEAR(cross.iq_effective, 0.51f, 1e-6f);
+    ASSERT_FLOAT_NEAR(pi.integral, 0.01f, 1e-6f);
+
+    /* 3. 反转限流 [-1.5, 0]：旧正积分 +0.8 A 投影至 0，同向硬顶冻结保持 0 */
+    pi.integral = 0.80f;
+    const FocSpeedPiOut_t rev_brake = FOC_SpeedPi_StepAsym(&pi, 10.0f, 0.0f, dt_s, -1.5f, 0.0f);
+    ASSERT_TRUE(rev_brake.valid);
+    ASSERT_TRUE(rev_brake.saturated);
+    ASSERT_FLOAT_NEAR(rev_brake.iq_requested, 0.51f, 1e-6f);
+    ASSERT_FLOAT_NEAR(rev_brake.iq_effective, 0.0f, 1e-6f);
+    ASSERT_FLOAT_NEAR(pi.integral, 0.0f, 1e-6f);
+
+    /* 4. 围栏内总输出顶死条件冻结（I=1.40, P=+0.50, dI=+0.01, [-1.5, 1.5] -> 冻结在 1.40 不涨到 1.41） */
+    pi.integral = 1.40f;
+    const FocSpeedPiOut_t sat_in = FOC_SpeedPi_StepAsym(&pi, 10.0f, 0.0f, dt_s, -1.5f, 1.5f);
+    ASSERT_TRUE(sat_in.valid);
+    ASSERT_TRUE(sat_in.saturated);
+    ASSERT_FLOAT_NEAR(sat_in.iq_effective, 1.5f, 1e-6f);
+    ASSERT_FLOAT_NEAR(pi.integral, 1.40f, 1e-6f);
+
+    /* 5. [0, 0] 为合法关断区间：输出和积分均归 0 */
+    pi.integral = 0.75f;
+    const FocSpeedPiOut_t shut = FOC_SpeedPi_StepAsym(&pi, 10.0f, 0.0f, dt_s, 0.0f, 0.0f);
+    ASSERT_TRUE(shut.valid);
+    ASSERT_TRUE(shut.saturated);
+    ASSERT_FLOAT_NEAR(shut.iq_effective, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(pi.integral, 0.0f, 0.0f);
+
+    /* 6. 非法边界与不含 0 区间全部拒收且不修改 pi.integral */
+    pi.integral = 0.55f;
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_StepAsym(NULL, 10.0f, 0.0f, dt_s, -1.5f, 1.5f));
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_StepAsym(&pi, 10.0f, 0.0f, dt_s, 1.0f, -1.0f));
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_StepAsym(&pi, 10.0f, 0.0f, dt_s, 1.0f, 2.0f));
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_StepAsym(&pi, 10.0f, 0.0f, dt_s, -2.0f, -1.0f));
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_StepAsym(&pi, 10.0f, 0.0f, -dt_s, -1.5f, 1.5f));
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_StepAsym(&pi, NAN, 0.0f, dt_s, -1.5f, 1.5f));
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_StepAsym(&pi, 10.0f, 0.0f, dt_s, -INFINITY, 1.5f));
+    ASSERT_FLOAT_NEAR(pi.integral, 0.55f, 0.0f);
+
+    pi.kp = -0.05f;
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_StepAsym(&pi, 10.0f, 0.0f, dt_s, -1.5f, 1.5f));
+    ASSERT_FLOAT_NEAR(pi.integral, 0.55f, 0.0f);
+    pi.kp = 0.05f;
+
+    pi.ki = -1.0f;
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_StepAsym(&pi, 10.0f, 0.0f, dt_s, -1.5f, 1.5f));
+    ASSERT_FLOAT_NEAR(pi.integral, 0.55f, 0.0f);
+    pi.ki = 1.0f;
+
+    /* 中间溢出不得提前提交入口投影（pi.integral 须保持原值 2.50f 不变） */
+    pi.integral = 2.50f;
+    pi.kp = FLT_MAX;
+    assert_speed_pi_invalid_zero_out(FOC_SpeedPi_StepAsym(&pi, 2.0f, 0.0f, dt_s, 0.0f, 1.5f));
+    ASSERT_FLOAT_NEAR(pi.integral, 2.50f, 0.0f);
+    pi.kp = 0.05f;
+}
+
+static void test_speed_ramp_directions_zero_dt_overflow_and_guards(void)
+{
+    /* 1. 正向、负向跨零、等步长直达与尾拍精确落点 */
+    float cur = 2.0f;
+    ASSERT_TRUE(FOC_SpeedRamp_Step(&cur, -6.0f, 5000.0f, 1e-3f)); /* max_step = 5 -> -3 */
+    ASSERT_FLOAT_NEAR(cur, -3.0f, 1e-6f);
+    ASSERT_TRUE(FOC_SpeedRamp_Step(&cur, -6.0f, 5000.0f, 1e-3f)); /* |diff|=3 <= 5 -> -6 */
+    ASSERT_FLOAT_NEAR(cur, -6.0f, 1e-6f);
+
+    cur = -3.0f;
+    ASSERT_TRUE(FOC_SpeedRamp_Step(&cur, 2.0f, 5000.0f, 1e-3f)); /* diff == +max_step -> +2 */
+    ASSERT_FLOAT_NEAR(cur, 2.0f, 1e-6f);
+
+    /* 2. 实际工程量级：2000 rpm/s * 1.05 ms = 2.1 rpm */
+    float cur_rad = 0.0f;
+    const float ramp_2000_rpm_s = 2000.0f * TEST_RPM_TO_RAD_S;
+    ASSERT_TRUE(FOC_SpeedRamp_Step(&cur_rad, 1000.0f * TEST_RPM_TO_RAD_S, ramp_2000_rpm_s, 1.05e-3f));
+    ASSERT_FLOAT_NEAR(cur_rad * TEST_RAD_S_TO_RPM, 2.1f, 1e-4f);
+
+    /* 3. dt_s == 0.0f 须在算差值前直接保值返回 true（即使 target - cur 会溢出 FLT_MAX） */
+    float extreme = -FLT_MAX;
+    ASSERT_TRUE(FOC_SpeedRamp_Step(&extreme, FLT_MAX, 100.0f, 0.0f));
+    ASSERT_TRUE(extreme == -FLT_MAX);
+
+    /* 4. 步长小于半 ULP：不报错且保持有限值 */
+    float big = 1e6f;
+    ASSERT_TRUE(FOC_SpeedRamp_Step(&big, 1e7f, 1.0f, 1e-3f));
+    ASSERT_TRUE(isfinite(big));
+    ASSERT_FLOAT_NEAR(big, 1e6f, 0.0f);
+
+    /* 5. 乘积/差值溢出与非法入参全部返回 false 且原样保留 *current_ref */
+    cur = 12.5f;
+    ASSERT_TRUE(!FOC_SpeedRamp_Step(NULL, 10.0f, 100.0f, 1e-3f));
+    ASSERT_TRUE(!FOC_SpeedRamp_Step(&cur, 10.0f, 0.0f, 1e-3f));
+    ASSERT_TRUE(!FOC_SpeedRamp_Step(&cur, 10.0f, -10.0f, 1e-3f));
+    ASSERT_TRUE(!FOC_SpeedRamp_Step(&cur, 10.0f, 100.0f, -1e-3f));
+    ASSERT_TRUE(!FOC_SpeedRamp_Step(&cur, NAN, 100.0f, 1e-3f));
+    ASSERT_TRUE(!FOC_SpeedRamp_Step(&cur, 10.0f, INFINITY, 1e-3f));
+    ASSERT_TRUE(!FOC_SpeedRamp_Step(&cur, 10.0f, FLT_MAX, 2.0f)); /* max_step 溢出 */
+    ASSERT_FLOAT_NEAR(cur, 12.5f, 0.0f);
+
+    extreme = -FLT_MAX;
+    ASSERT_TRUE(!FOC_SpeedRamp_Step(&extreme, FLT_MAX, 100.0f, 1e-3f)); /* diff 溢出 */
+    ASSERT_TRUE(extreme == -FLT_MAX);
+}
+
+static void test_regen_limiter_hysteresis_bidirectional_deadband_and_guards(void)
+{
+    FocRegenLimiter_t lim;
+    FocRegenLimiter_t uninit_lim = {0};
+
+    /* 1. 初始化守卫与未初始化调用拦截 */
+    ASSERT_TRUE(!FOC_RegenLimiter_Init(NULL, 29.0f, 28.0f, 5.0f));
+    ASSERT_TRUE(!FOC_RegenLimiter_Init(&lim, 28.0f, 28.0f, 5.0f));
+    ASSERT_TRUE(!FOC_RegenLimiter_Init(&lim, 27.0f, 28.0f, 5.0f));
+    ASSERT_TRUE(!FOC_RegenLimiter_Init(&lim, 29.0f, 0.0f, 5.0f));
+    ASSERT_TRUE(!FOC_RegenLimiter_Init(&lim, 29.0f, 28.0f, -0.1f));
+    ASSERT_TRUE(!FOC_RegenLimiter_Init(&lim, NAN, 28.0f, 5.0f));
+    assert_regen_invalid_zero_out(FOC_RegenLimiter_Step(&uninit_lim, 24.0f, 50.0f, -1.0f, 1.5f));
+    ASSERT_TRUE(FOC_RegenLimiter_Init(&lim, 29.0f, 28.0f, 5.0f));
+
+    /* 2. 滞回精确边界：28.5 上升保持关 -> 29.0 踩线开 -> 28.5 下降保持开 -> 28.0 踩线关 */
+    FocRegenLimiterOut_t out = FOC_RegenLimiter_Step(&lim, 28.5f, 50.0f, -1.0f, 1.5f);
+    ASSERT_TRUE(out.valid && !out.bus_high && !out.regen_clamped);
+    ASSERT_FLOAT_NEAR(out.iq_effective, -1.0f, 1e-6f);
+
+    out = FOC_RegenLimiter_Step(&lim, 29.0f, 50.0f, -1.0f, 1.5f);
+    ASSERT_TRUE(out.valid && out.bus_high && out.regen_clamped);
+    ASSERT_FLOAT_NEAR(out.iq_min, 0.0f, 1e-6f);
+    ASSERT_FLOAT_NEAR(out.iq_max, 1.5f, 1e-6f);
+    ASSERT_FLOAT_NEAR(out.iq_effective, 0.0f, 1e-6f);
+
+    /* 滞回带 28.5 V 保持开：正转驱动侧超限不误报 regen_clamped */
+    out = FOC_RegenLimiter_Step(&lim, 28.5f, 50.0f, 2.5f, 1.5f);
+    ASSERT_TRUE(out.valid && out.bus_high && !out.regen_clamped);
+    ASSERT_FLOAT_NEAR(out.iq_effective, 1.5f, 1e-6f);
+
+    /* 反转象限拦截正刹车，放行负驱动 */
+    out = FOC_RegenLimiter_Step(&lim, 28.5f, -50.0f, 0.8f, 1.5f);
+    ASSERT_TRUE(out.valid && out.bus_high && out.regen_clamped);
+    ASSERT_FLOAT_NEAR(out.iq_min, -1.5f, 1e-6f);
+    ASSERT_FLOAT_NEAR(out.iq_max, 0.0f, 1e-6f);
+    ASSERT_FLOAT_NEAR(out.iq_effective, 0.0f, 1e-6f);
+
+    out = FOC_RegenLimiter_Step(&lim, 28.5f, -50.0f, -2.5f, 1.5f);
+    ASSERT_TRUE(out.valid && out.bus_high && !out.regen_clamped);
+    ASSERT_FLOAT_NEAR(out.iq_effective, -1.5f, 1e-6f);
+
+    /* 3. ±deadband 等号均属死区内（放开完整 [-1.5, +1.5]） */
+    out = FOC_RegenLimiter_Step(&lim, 28.5f, 5.0f, -1.0f, 1.5f);
+    ASSERT_TRUE(out.valid && out.bus_high && !out.regen_clamped);
+    ASSERT_FLOAT_NEAR(out.iq_min, -1.5f, 1e-6f);
+    ASSERT_FLOAT_NEAR(out.iq_max, 1.5f, 1e-6f);
+    ASSERT_FLOAT_NEAR(out.iq_effective, -1.0f, 1e-6f);
+
+    out = FOC_RegenLimiter_Step(&lim, 28.5f, -5.0f, 1.0f, 1.5f);
+    ASSERT_TRUE(out.valid && out.bus_high && !out.regen_clamped);
+    ASSERT_FLOAT_NEAR(out.iq_effective, 1.0f, 1e-6f);
+
+    /* 4. iq_limit == 0.0f 时已无制动余量，regen_clamped 不误报为 true */
+    out = FOC_RegenLimiter_Step(&lim, 29.5f, 50.0f, -1.0f, 0.0f);
+    ASSERT_TRUE(out.valid && out.bus_high && !out.regen_clamped);
+    ASSERT_FLOAT_NEAR(out.iq_min, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(out.iq_max, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(out.iq_effective, 0.0f, 0.0f);
+
+    /* 5. 非法输入不得清除或篡改 active 锁存状态 */
+    ASSERT_TRUE(lim.active);
+    assert_regen_invalid_zero_out(FOC_RegenLimiter_Step(&lim, -1.0f, 50.0f, -1.0f, 1.5f));
+    assert_regen_invalid_zero_out(FOC_RegenLimiter_Step(&lim, NAN, 50.0f, -1.0f, 1.5f));
+    assert_regen_invalid_zero_out(FOC_RegenLimiter_Step(&lim, 24.0f, INFINITY, -1.0f, 1.5f));
+    assert_regen_invalid_zero_out(FOC_RegenLimiter_Step(&lim, 24.0f, 50.0f, NAN, 1.5f));
+    assert_regen_invalid_zero_out(FOC_RegenLimiter_Step(&lim, 24.0f, 50.0f, -1.0f, -0.5f));
+    ASSERT_TRUE(lim.active);
+
+    /* 6. GetLimits 只读查询 + 踩线 28.0 V 退出 + Reset 清理 + 与 StepAsym 端到端串联无二次刹车冲击 */
+    float lo = 0.0f;
+    float hi = 0.0f;
+    ASSERT_TRUE(FOC_RegenLimiter_GetLimits(&lim, 50.0f, 1.5f, &lo, &hi));
+    ASSERT_FLOAT_NEAR(lo, 0.0f, 1e-6f);
+    ASSERT_FLOAT_NEAR(hi, 1.5f, 1e-6f);
+    ASSERT_TRUE(!FOC_RegenLimiter_GetLimits(&lim, 50.0f, -1.0f, &lo, &hi));
+    ASSERT_TRUE(!FOC_RegenLimiter_GetLimits(&lim, 50.0f, 1.5f, NULL, &hi));
+
+    FocSpeedPi_t pi;
+    FOC_SpeedPi_Init(&pi, 0.05f, 2.0f);
+    pi.integral = -1.0f;
+    const FocSpeedPiOut_t clamped_pi = FOC_SpeedPi_StepAsym(&pi, 50.0f, 60.0f, 1e-3f, lo, hi);
+    ASSERT_TRUE(clamped_pi.valid && clamped_pi.saturated);
+    ASSERT_FLOAT_NEAR(clamped_pi.iq_effective, 0.0f, 1e-6f);
+    ASSERT_FLOAT_NEAR(pi.integral, 0.0f, 1e-6f);
+
+    /* 母线回落到 28.0 V 解除限流，速度已到达目标（err=0）时输出严格为 0 A，无二次反向冲击 */
+    out = FOC_RegenLimiter_Step(&lim, 28.0f, 50.0f, 0.0f, 1.5f);
+    ASSERT_TRUE(out.valid && !out.bus_high && !out.regen_clamped);
+    ASSERT_TRUE(FOC_RegenLimiter_GetLimits(&lim, 50.0f, 1.5f, &lo, &hi));
+    ASSERT_FLOAT_NEAR(lo, -1.5f, 1e-6f);
+    ASSERT_FLOAT_NEAR(hi, 1.5f, 1e-6f);
+    const FocSpeedPiOut_t released_pi = FOC_SpeedPi_StepAsym(&pi, 50.0f, 50.0f, 1e-3f, lo, hi);
+    ASSERT_TRUE(released_pi.valid && !released_pi.saturated);
+    ASSERT_FLOAT_NEAR(released_pi.iq_effective, 0.0f, 1e-6f);
+
+    out = FOC_RegenLimiter_Step(&lim, 29.5f, 50.0f, -1.0f, 1.5f);
+    ASSERT_TRUE(lim.active);
+    FOC_RegenLimiter_Reset(&lim);
+    ASSERT_TRUE(!lim.active);
+    ASSERT_TRUE(lim.initialized);
+}
+
 int main(int argc, char **argv)
 {
     RUN_TEST(test_clarke_known_points);
@@ -1229,6 +1881,11 @@ int main(int argc, char **argv)
     RUN_TEST(test_speed_pi_linear_and_reset);
     RUN_TEST(test_speed_pi_clamp_and_anti_windup);
     RUN_TEST(test_speed_pi_invalid_inputs_preserve_state);
+    RUN_TEST(test_encoder_mt_low_high_speed_missed_tick_and_reset);
+    RUN_TEST(test_encoder_mt_timeout_reanchor_envelope_reversal_and_sat);
+    RUN_TEST(test_speed_pi_asym_projection_freeze_zero_lock_and_guards);
+    RUN_TEST(test_speed_ramp_directions_zero_dt_overflow_and_guards);
+    RUN_TEST(test_regen_limiter_hysteresis_bidirectional_deadband_and_guards);
 
     if ((argc >= 2) && (g_test_failed == 0))
     {
