@@ -81,9 +81,9 @@
 /* M4.2 编码器冷启动种子、电零位与保护门槛（零位常数上板标定后回填） */
 #define BOARD_ENC_SPI_MODULUS (65536UL)   /* KTH7823-N 16 位纯角满量程 */
 #define BOARD_ENC_SPI_TO_ABZ_DIV (16U)    /* SPI 与 ABZ 分辨率换算比 65536 / 4096 */
-#define BOARD_ENC_ZERO_SPI_RAW (0U)       /* 离线电零位 SPI 原始均值（上板标定后回填） */
-#define BOARD_ENC_ZERO_ABZ (0)            /* 乘 BOARD_ENC_ABZ_DIR 后的电零位偏移 [0, 4095]（上板回填） */
-#define BOARD_ENC_ZERO_VALID (0U)         /* 0=未完成实板电零位标定（禁止 CURR_ROT 开波）；回填后改 1U */
+#define BOARD_ENC_ZERO_SPI_RAW (9872U)    /* 等效 16 位 SPI 记录值 = 617 * 16 (0x2690，不参与运行期冷启动种子，非原始 SPI 样本均值) */
+#define BOARD_ENC_ZERO_ABZ (617)          /* 4 个采样零位整数折回均值 [0, 4095]（按整数 ABZ 计最大绝对残差 5 格 = 1.758° 电角） */
+#define BOARD_ENC_ZERO_VALID (1U)         /* 1=仅限当前已标定电机与编码器配对；更换电机或挪动编码器后须重新标定 */
 #define BOARD_ENC_CYCLES_PER_MS (170000UL)/* 170 MHz SYSCLK 下每毫秒 DWT 周期数（5.88 ns 分辨率） */
 #define BOARD_ENC_SEED_TIMEOUT_MS (40U)   /* 15 ms 静止窗冷启动总耗时硬上限 (ms) */
 #define BOARD_ENC_SEED_SAMPLES (16U)      /* 1 ms 间隔采 16 帧 = 15 ms 静止窗 */

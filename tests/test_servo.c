@@ -1108,11 +1108,13 @@ static void test_app_m41_encoder_failure_paths_and_fault_spi_gate(void)
 
 static void test_app_m42_zero_valid_and_cold_start_seed_gates(void)
 {
-    /* 1. 默认 BOARD_ENC_ZERO_VALID=0 时拒绝 CURR_ROT 开波，但保持 IDLE 允许切回 CURR_LOCK 标定 */
+    /* 1. 零位无效时拒绝 CURR_ROT 开波，但保持 IDLE 允许切回 CURR_LOCK 标定 */
     MockBsp_Reset();
     g_mock_bsp.auto_adc_on_tick = true;
     g_mock_bsp.enc_spi_raw = 0x1234U;
     Servo_App_Init();
+    ASSERT_TRUE(Servo_Enc_IsZeroValid() == (BOARD_ENC_ZERO_VALID != 0U));
+    ASSERT_TRUE(Servo_Enc_SetZeroValid(false, 0));
     ASSERT_TRUE(!Servo_Enc_IsZeroValid());
 
     g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_ROT;
@@ -1684,6 +1686,7 @@ static void zero_cal_fixture(void)
 static void test_app_zero_cal_two_sided_success_enables_curr_rot(void)
 {
     zero_cal_fixture();
+    ASSERT_TRUE(Servo_Enc_SetZeroValid(false, 0));
     ASSERT_TRUE(!Servo_Enc_IsZeroValid());
     g_servo.drive_mode = (uint8_t)SERVO_MODE_CURR_LOCK;
 
@@ -2169,6 +2172,7 @@ static void test_app_zero_cal_p0_recal_revoke_ownership_and_last_frame_break(voi
 
     /* 4. 提交点 PRIMASK 前触发 Break：Servo_Enc_SetZeroValid 必须拒收并不写 s_zero_valid */
     zero_cal_fixture();
+    ASSERT_TRUE(Servo_Enc_SetZeroValid(false, 0));
     g_mock_bsp.inject_break_before_fault_critical = true;
     ASSERT_TRUE(!Servo_Enc_SetZeroValid(true, 497));
     ASSERT_TRUE(!Servo_Enc_IsZeroValid());
