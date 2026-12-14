@@ -16,16 +16,16 @@ firmware/MDK-ARM/firmware/
 *._ia
 
 # Keil 自动生成或个人使用的文件
+*.uvoptx
 *.uvguix.*
 firmware/MDK-ARM/DebugConfig/
 EventRecorderStub.scvd
 JLinkLog.txt
 JLinkSettings.ini
 
-# VS Code Keil Assistant 生成的文件，含本机绝对路径
-**/.vscode/c_cpp_properties.json
-**/.vscode/*.log
-**/.vscode/*.lock
+# CubeMX 与 VS Code 个人/本地环境文件
+firmware/.mxproject
+.vscode/
 
 # Keil 命令行编译日志
 firmware/MDK-ARM/build.log

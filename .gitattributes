@@ -1,5 +1,8 @@
 * text=auto
 
+# 第三方 ST HAL/CMSIS 库文件不计入仓库自有代码语言统计
+firmware/Drivers/** linguist-vendored
+
 *.png binary
 *.jpg binary
 *.gif binary
