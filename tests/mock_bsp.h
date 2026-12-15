@@ -38,6 +38,7 @@ typedef struct
     uint32_t wait_moe_ready_cnt;
     uint32_t wait_uev_cnt;
     uint32_t set_duty_cnt;
+    void (*set_duty_hook)(void); /* 写入后、返回前的一次性抢占钩子 */
     uint32_t disable_break_it_cnt;
     uint32_t barrier_cnt;
     uint32_t heartbeat_toggle_cnt;

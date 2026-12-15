@@ -1587,6 +1587,11 @@
               <FileType>1</FileType>
               <FilePath>..\foc\foc_encoder.c</FilePath>
             </File>
+            <File>
+              <FileName>foc_speed_pi.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\foc\foc_speed_pi.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

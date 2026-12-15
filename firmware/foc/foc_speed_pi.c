@@ -1,6 +1,13 @@
 #include "foc_speed_pi.h"
 #include <math.h>
 #include <stddef.h>
+
+/* 1 kHz 慢环速度 PI 与斜坡留置 Flash 并禁止 LTO 内联回 CCMRAM 中的 20 kHz ISR（防挤占 10 KB CCMRAM） */
+#if defined(__ARMCC_VERSION)
+#define FOC_SPEED_SLOW_FUNC __attribute__((noinline, section(".text.foc_slow")))
+#else
+#define FOC_SPEED_SLOW_FUNC
+#endif
 #include <string.h>
 
 /* 检查速度环 PI 状态参数是否全部为有限数 */
@@ -39,7 +46,7 @@ void FOC_SpeedPi_Reset(FocSpeedPi_t *pi)
     pi->integral = 0.0f;
 }
 
-FocSpeedPiOut_t FOC_SpeedPi_Step(FocSpeedPi_t *pi,
+FOC_SPEED_SLOW_FUNC FocSpeedPiOut_t FOC_SpeedPi_Step(FocSpeedPi_t *pi,
                                  float speed_reference,
                                  float speed_measured,
                                  float dt_s,
@@ -93,7 +100,7 @@ FocSpeedPiOut_t FOC_SpeedPi_Step(FocSpeedPi_t *pi,
     return out;
 }
 
-bool FOC_SpeedRamp_Step(float *current_ref_rad_s,
+FOC_SPEED_SLOW_FUNC bool FOC_SpeedRamp_Step(float *current_ref_rad_s,
                         float target_ref_rad_s,
                         float max_accel_rad_s2,
                         float dt_s)
@@ -151,7 +158,7 @@ static float speed_pi_clamp(float val, float lo, float hi)
     return val;
 }
 
-FocSpeedPiOut_t FOC_SpeedPi_StepAsym(FocSpeedPi_t *pi,
+FOC_SPEED_SLOW_FUNC FocSpeedPiOut_t FOC_SpeedPi_StepAsym(FocSpeedPi_t *pi,
                                      float speed_reference,
                                      float speed_measured,
                                      float dt_s,

@@ -42,16 +42,30 @@ void Servo_Enc_ResetProtections(void);
 /* 冷启动就绪首拍由 20 kHz ISR 调用：同步测速位置基准 last_speed_counts = total_counts */
 void Servo_Enc_SyncSpeedBaseline(void);
 
-/* 20 kHz 热路径（纳入 CCMRAM）：单拍跳变校验与角度更新，超限拒收并立即封波锁故障 */
-bool Servo_Enc_StepFast(void);
+/* IDLE/非旋转态长断档恢复调用：重锚当前 ABZ 位置与测速基准，避免滑行超 64 格误锁 ENC_ERR */
+void Servo_Enc_ResyncAfterIdleGap(void);
 
-/* 1 kHz 测速与保护路径（20 kHz ISR 尾部调用）：测速 + 超速连 3 拍 + 冻结累计 dt_s >= 200 ms */
-bool Servo_Enc_Step1kHz(float dt_s,
-                        bool is_running,
-                        bool curr_rot_active,
-                        float iq_ref_used,
-                        float iq_meas,
-                        float iq_limit_a);
+/* M4.3 20 kHz 软 M/T 热路径：带真实跨拍 dt_ticks、方向 6 拍过期撤信与反向冲突锁存 */
+bool Servo_Enc_StepFastDt(uint32_t dt_ticks);
+
+/* M4.3 1 kHz 软 M/T 测速、干净窗方向重获、固定 4000 拍净位移堵转与双模式超速保护 */
+bool Servo_Enc_Step1kHzMt(uint32_t win_ticks,
+                          bool is_running,
+                          bool rot_mode_active,
+                          float overspeed_rpm,
+                          float iq_ref_applied,
+                          float iq_meas,
+                          float iq_limit_a,
+                          bool regen_zero_forced);
+
+/* 20 kHz 再生方向可信度查询（仅同上下文调用）：+1/-1 表示方向可信，0 表示不可信须显式双封 [0,0] */
+int8_t Servo_Enc_GetRegenDirection(void);
+
+/* 20 kHz 漏采/异常路径调用：立即撤信并标脏当前 1 kHz 窗，禁止凭旧速度复活方向 */
+void Servo_Enc_MarkDirectionDirty(void);
+
+/* 20 kHz/1 kHz 读取滤波后机械角速度 (rad/s) */
+float Servo_Enc_GetSpeedRadS(void);
 
 /* 20 kHz 快环读取实时电角度 [0, 2*pi) (rad) */
 float Servo_Enc_GetElecAngle(void);

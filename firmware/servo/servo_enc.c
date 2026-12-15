@@ -13,6 +13,14 @@
 #define SERVO_ENC_SPI_TIMEOUT_US (200U)
 #define SERVO_ENC_RAD_S_TO_RPM (9.5492965855137201f) /* 60 / (2 * pi) */
 
+#if defined(__ARMCC_VERSION)
+#define SERVO_ENC_SLOW_FUNC __attribute__((noinline, section(".text.servo_slow")))
+#define SERVO_ENC_FLASH_FUNC __attribute__((section(".text.servo_slow")))
+#else
+#define SERVO_ENC_SLOW_FUNC
+#define SERVO_ENC_FLASH_FUNC
+#endif
+
 static FocEncoder_t s_enc;
 static volatile uint8_t s_enc_init_ok = 0U;
 static volatile uint8_t s_enc_ready = 0U;
@@ -28,7 +36,54 @@ static volatile uint32_t s_seed_span_spi = 0U;
 
 static uint8_t s_spi_div_cnt = 0U;
 static uint8_t s_overspeed_ticks = 0U;
-static float s_freeze_s = 0.0f;
+
+/* M4.3 方向有效性（20 kHz 仅撤信/标脏，1 kHz 干净窗重获）与固定 4000 拍净位移堵转状态 */
+static int8_t s_last_edge_dir = 0;
+static uint32_t s_edge_age_ticks = 0U;
+static bool s_dir_valid = false;
+static bool s_dir_win_dirty = false;
+static bool s_dir_win_edge_seen = false;
+
+static bool s_freeze_active = false;
+static int64_t s_freeze_anchor_counts = 0;
+static uint32_t s_freeze_ticks = 0U;
+static uint32_t s_freeze_low_wins = 0U;
+static uint16_t s_seed_samples[BOARD_ENC_SEED_SAMPLES]; /* 主循环冷启动 16 帧缓存（移出主栈省 32 B） */
+
+static uint32_t enc_sat_add_u32(uint32_t a, uint32_t b)
+{
+    if (b > (UINT32_MAX - a))
+    {
+        return UINT32_MAX;
+    }
+    return a + b;
+}
+
+static uint64_t enc_abs_diff_i64(int64_t a, int64_t b)
+{
+    if (a >= b)
+    {
+        return (uint64_t)a - (uint64_t)b;
+    }
+    return (uint64_t)b - (uint64_t)a;
+}
+
+static void enc_reset_dir_state(void)
+{
+    s_last_edge_dir = 0;
+    s_edge_age_ticks = 0U;
+    s_dir_valid = false;
+    s_dir_win_dirty = false;
+    s_dir_win_edge_seen = false;
+}
+
+static void enc_reset_freeze_window(void)
+{
+    s_freeze_active = false;
+    s_freeze_anchor_counts = 0;
+    s_freeze_ticks = 0U;
+    s_freeze_low_wins = 0U;
+}
 
 bool Servo_Enc_Init(void)
 {
@@ -44,7 +99,8 @@ bool Servo_Enc_Init(void)
     s_seed_span_spi = 0U;
     s_spi_div_cnt = 0U;
     s_overspeed_ticks = 0U;
-    s_freeze_s = 0.0f;
+    enc_reset_dir_state();
+    enc_reset_freeze_window();
 
     s_zero_valid = (BOARD_ENC_ZERO_VALID != 0U) ? 1U : 0U;
     s_zero_offset_counts = BOARD_ENC_ZERO_ABZ;
@@ -142,7 +198,7 @@ bool Servo_Enc_ColdStartSeed(void)
     BSP_Power_MemoryBarrier();
     BSP_Power_ExitCritical(basepri);
 
-    uint16_t samples[BOARD_ENC_SEED_SAMPLES];
+    uint16_t *const samples = s_seed_samples;
     bool all_zero = true;
     bool all_ffff = true;
     const uint32_t cycles_per_ms = BOARD_ENC_CYCLES_PER_MS;
@@ -285,10 +341,15 @@ bool Servo_Enc_ColdStartSeed(void)
     }
     if (ok)
     {
+        ok = FOC_Encoder_ConfigMt(&s_enc, BOARD_ENC_MT_TIMEOUT_TICKS, BOARD_ENC_MT_MAX_DT_TICKS);
+    }
+    if (ok)
+    {
         s_seed_abz = seed_abz;
         s_abz_cnt = seed_abz;
         s_overspeed_ticks = 0U;
-        s_freeze_s = 0.0f;
+        enc_reset_dir_state();
+        enc_reset_freeze_window();
         BSP_Power_MemoryBarrier();
         s_enc_ready = 1U;
     }
@@ -334,57 +395,103 @@ void Servo_Enc_PollSlow(bool allow_spi_poll)
 void Servo_Enc_ResetProtections(void)
 {
     s_overspeed_ticks = 0U;
-    s_freeze_s = 0.0f;
+    enc_reset_freeze_window();
 }
 
 void Servo_Enc_SyncSpeedBaseline(void)
 {
     if (s_enc_ready != 0U)
     {
-        s_enc.last_speed_counts = s_enc.total_counts;
+        FOC_Encoder_ResetSpeedState(&s_enc);
+        enc_reset_dir_state();
     }
 }
 
-bool Servo_Enc_StepFast(void)
+SERVO_ENC_SLOW_FUNC void Servo_Enc_ResyncAfterIdleGap(void)
 {
-    /* 未播种子就绪（如 VF / STATIC_VEC / CURR_LOCK 模式）时直接放行不报错 */
+    if (s_enc_ready != 0U)
+    {
+        const uint16_t raw_cnt = BSP_Encoder_ReadAbzCnt();
+        s_abz_cnt = raw_cnt;
+        FOC_Encoder_Reset(&s_enc, raw_cnt);
+        s_overspeed_ticks = 0U;
+        enc_reset_dir_state();
+        enc_reset_freeze_window();
+    }
+}
+
+bool Servo_Enc_StepFastDt(uint32_t dt_ticks)
+{
     if (s_enc_ready == 0U)
     {
         return true;
     }
 
+    const int64_t prev_total = s_enc.total_counts;
     const uint16_t raw_cnt = BSP_Encoder_ReadAbzCnt();
     s_abz_cnt = raw_cnt;
 
-    /* 单拍 |delta_raw| > 64 立即拒收（不污染 total_counts）并硬件封波锁故障 */
-    if (!FOC_Encoder_UpdateAngleChecked(&s_enc, raw_cnt, BOARD_ENC_MAX_STEP_RAW))
+    if (!FOC_Encoder_UpdateAngleCheckedMt(&s_enc, raw_cnt, BOARD_ENC_MAX_STEP_RAW, dt_ticks))
     {
+        s_dir_valid = false;
+        s_dir_win_dirty = true;
         BSP_Power_EmergencyDisablePwm();
         Servo_Fault_Latch(SERVO_FAULT_ENC_ERR);
         return false;
     }
+
+    /* 先判旧边沿静默年龄再接受本拍新边沿，杜绝静默 6 拍撤信后第 7 拍 1 格借旧速复活 */
+    s_edge_age_ticks = enc_sat_add_u32(s_edge_age_ticks, dt_ticks);
+    if ((s_edge_age_ticks >= BOARD_M43_REGEN_DIR_STALE_TICKS) || s_enc.mt_timed_out)
+    {
+        s_dir_valid = false;
+        s_dir_win_dirty = true;
+    }
+
+    const int64_t delta_c = s_enc.total_counts - prev_total;
+    if (delta_c != 0)
+    {
+        const int8_t edge_dir = (delta_c > 0) ? 1 : -1;
+        if ((s_last_edge_dir != 0) && (edge_dir != s_last_edge_dir))
+        {
+            s_dir_valid = false;
+            s_dir_win_dirty = true;
+        }
+        s_last_edge_dir = edge_dir;
+        s_edge_age_ticks = 0U;
+        s_dir_win_edge_seen = true;
+    }
     return true;
 }
 
-bool Servo_Enc_Step1kHz(float dt_s,
-                        bool is_running,
-                        bool curr_rot_active,
-                        float iq_ref_used,
-                        float iq_meas,
-                        float iq_limit_a)
+SERVO_ENC_FLASH_FUNC bool Servo_Enc_Step1kHzMt(uint32_t win_ticks,
+                          bool is_running,
+                          bool rot_mode_active,
+                          float overspeed_rpm,
+                          float iq_ref_applied,
+                          float iq_meas,
+                          float iq_limit_a,
+                          bool regen_zero_forced)
 {
     if (s_enc_ready == 0U)
     {
         s_overspeed_ticks = 0U;
-        s_freeze_s = 0.0f;
+        enc_reset_dir_state();
+        enc_reset_freeze_window();
+        return true;
+    }
+    if (win_ticks == 0U)
+    {
         return true;
     }
 
-    if (!FOC_Encoder_UpdateSpeed(&s_enc, dt_s))
+    if (!FOC_Encoder_UpdateSpeedMt(&s_enc, BOARD_PWM_TS_S))
     {
         s_overspeed_ticks = 0U;
-        s_freeze_s = 0.0f;
-        if (is_running && curr_rot_active)
+        s_dir_valid = false;
+        s_dir_win_dirty = true;
+        enc_reset_freeze_window();
+        if (is_running && rot_mode_active)
         {
             BSP_Power_EmergencyDisablePwm();
             Servo_Fault_Latch(SERVO_FAULT_ENC_ERR);
@@ -393,17 +500,46 @@ bool Servo_Enc_Step1kHz(float dt_s,
         return true;
     }
 
-    /* 退出运行态或非有感旋转模式时立即清零全部保护计数器，杜绝跨周期残留误报 */
-    if (!is_running || !curr_rot_active)
+    /* 1. 干净窗方向重获：脏窗/无新边沿/窗尾过期/raw与lpf不同号或未越 50 rpm 均不恢复 */
+    const float raw_rpm = s_enc.speed_raw_rad_s * SERVO_ENC_RAD_S_TO_RPM;
+    const float lpf_rpm = s_enc.speed_rad_s * SERVO_ENC_RAD_S_TO_RPM;
+    bool dir_ok = false;
+    if (!s_dir_win_dirty && s_dir_win_edge_seen && (s_last_edge_dir != 0) &&
+        (s_edge_age_ticks < BOARD_M43_REGEN_DIR_STALE_TICKS) && !s_enc.mt_timed_out &&
+        isfinite(raw_rpm) && isfinite(lpf_rpm))
+    {
+        if ((s_last_edge_dir > 0) &&
+            (raw_rpm > BOARD_M43_REGEN_DEADBAND_RPM) &&
+            (lpf_rpm > BOARD_M43_REGEN_DEADBAND_RPM))
+        {
+            dir_ok = true;
+        }
+        else if ((s_last_edge_dir < 0) &&
+                 (raw_rpm < -BOARD_M43_REGEN_DEADBAND_RPM) &&
+                 (lpf_rpm < -BOARD_M43_REGEN_DEADBAND_RPM))
+        {
+            dir_ok = true;
+        }
+    }
+    s_dir_valid = dir_ok;
+    s_dir_win_dirty = false;
+    s_dir_win_edge_seen = false;
+
+    if (!is_running || !rot_mode_active)
     {
         s_overspeed_ticks = 0U;
-        s_freeze_s = 0.0f;
+        enc_reset_freeze_window();
         return true;
     }
 
-    /* 1. 超速保护（M4.2 红线 1500 rpm，连续 3 拍触发封波） */
-    const float speed_abs_rpm = fabsf(s_enc.speed_rad_s * SERVO_ENC_RAD_S_TO_RPM);
-    if (!isfinite(speed_abs_rpm) || (speed_abs_rpm > BOARD_M42_OVERSPEED_RPM))
+    /* 2. 超速保护（按 1 kHz 滤波转速连续 3 个结算窗判定，区分 CURR_ROT 1500 / SPEED 3000） */
+    float os_limit = overspeed_rpm;
+    if (!isfinite(os_limit) || (os_limit <= 0.0f))
+    {
+        os_limit = BOARD_M42_OVERSPEED_RPM;
+    }
+    const float speed_abs_rpm = fabsf(lpf_rpm);
+    if (!isfinite(speed_abs_rpm) || (speed_abs_rpm > os_limit))
     {
         if (s_overspeed_ticks < BOARD_ENC_OVERSPEED_TICKS)
         {
@@ -421,34 +557,87 @@ bool Servo_Enc_Step1kHz(float dt_s,
         s_overspeed_ticks = 0U;
     }
 
-    /* 2. 高转矩-零速堵转/冻结兜底保护（带运动需求门控，按实际 dt_s 累加至 200 ms） */
+    /* 3. 固定 4000 拍净位移堵转保护（免疫 ±1 抖动、0<->273 往返与 199 ms 门限抖动；区分主动撤扭/再生夹零与门限短跌） */
     float i_stall_th = BOARD_ENC_STALL_RATIO * iq_limit_a;
     if (!isfinite(i_stall_th) || (i_stall_th < BOARD_ENC_STALL_MIN_I_A))
     {
         i_stall_th = BOARD_ENC_STALL_MIN_I_A;
     }
-    const float speed_raw_abs_rpm = fabsf(s_enc.speed_raw_rad_s * SERVO_ENC_RAD_S_TO_RPM);
-    const bool demand_high = isfinite(iq_ref_used) && (fabsf(iq_ref_used) > i_stall_th);
+    const bool explicit_release = regen_zero_forced || !isfinite(iq_ref_applied) || (fabsf(iq_ref_applied) < 0.1f);
+    const bool demand_high = !explicit_release && (fabsf(iq_ref_applied) > i_stall_th);
     const bool meas_high = isfinite(iq_meas) && (fabsf(iq_meas) > i_stall_th);
-    const bool speed_frozen = isfinite(speed_raw_abs_rpm) && (speed_raw_abs_rpm < BOARD_ENC_FREEZE_RPM);
 
-    if (demand_high && meas_high && speed_frozen)
+    if (explicit_release)
     {
-        s_freeze_s += dt_s;
-        const float freeze_limit_s = (float)BOARD_ENC_FREEZE_MS * 0.001f;
-        if (s_freeze_s >= freeze_limit_s)
+        enc_reset_freeze_window();
+        return true;
+    }
+
+    if (!s_freeze_active)
+    {
+        /* 立锚拍不提前计时，须同时满足高转矩指令与高实测电流 */
+        if (demand_high && meas_high)
+        {
+            s_freeze_active = true;
+            s_freeze_anchor_counts = s_enc.total_counts;
+            s_freeze_ticks = 0U;
+            s_freeze_low_wins = 0U;
+        }
+        return true;
+    }
+
+    if (!demand_high || !meas_high)
+    {
+        s_freeze_low_wins++;
+        if (s_freeze_low_wins > BOARD_ENC_FREEZE_MAX_LOW_WINS)
+        {
+            enc_reset_freeze_window();
+            return true;
+        }
+    }
+
+    s_freeze_ticks = enc_sat_add_u32(s_freeze_ticks, win_ticks);
+    if (s_freeze_ticks >= BOARD_ENC_FREEZE_TICKS)
+    {
+        /* 若第 4000 拍漏采导致落在 >4000 拍，按实际拍数向上等比例抬高最小净位移门限，杜绝借余拍多走 1 格蒙混过关 */
+        const uint64_t min_req_counts =
+            (((uint64_t)BOARD_ENC_FREEZE_MIN_COUNTS * (uint64_t)s_freeze_ticks) +
+             (uint64_t)(BOARD_ENC_FREEZE_TICKS - 1U)) /
+            (uint64_t)BOARD_ENC_FREEZE_TICKS;
+        const uint64_t net_counts = enc_abs_diff_i64(s_enc.total_counts, s_freeze_anchor_counts);
+        if (net_counts < min_req_counts)
         {
             BSP_Power_EmergencyDisablePwm();
             Servo_Fault_Latch(SERVO_FAULT_ENC_ERR);
             return false;
         }
-    }
-    else
-    {
-        s_freeze_s = 0.0f;
+        /* 满窗达标，重锚开启下一 4000 拍固定窗 */
+        s_freeze_anchor_counts = s_enc.total_counts;
+        s_freeze_ticks = 0U;
+        s_freeze_low_wins = 0U;
     }
 
     return true;
+}
+
+int8_t Servo_Enc_GetRegenDirection(void)
+{
+    if ((s_enc_ready == 0U) || !s_dir_valid)
+    {
+        return 0;
+    }
+    return s_last_edge_dir;
+}
+
+void Servo_Enc_MarkDirectionDirty(void)
+{
+    s_dir_valid = false;
+    s_dir_win_dirty = true;
+}
+
+float Servo_Enc_GetSpeedRadS(void)
+{
+    return (s_enc_ready != 0U) ? s_enc.speed_rad_s : 0.0f;
 }
 
 uint16_t Servo_Enc_GetAbzCnt(void)

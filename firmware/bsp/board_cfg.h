@@ -117,4 +117,26 @@
 #define BOARD_ZCAL_SAMPLE_GAP_MS (2U)        /* 快照间隔 (ms) */
 #define BOARD_ZCAL_MAX_SAMPLE_SPAN_SPI (64U) /* 折算到锁定点后的快照极差上限 (SPI 计数，= 4 ABZ 格) */
 
+
+/* M4.3 软 M/T、净位移堵转、速度环与 27/26 V 提前再生限流参数 */
+#define BOARD_ENC_MT_TIMEOUT_TICKS (1000U)        /* 20 kHz 下精确 50 ms 无脉冲断档重锚 */
+#define BOARD_ENC_MT_MAX_DT_TICKS (4U)            /* 单次最大允许跨拍 4 (200 us) */
+#define BOARD_M43_REGEN_DIR_STALE_TICKS (6U)      /* 静默 6 拍 1/T 上界 48.83 rpm < 50 rpm，立即撤信 */
+#define BOARD_ENC_FREEZE_TICKS (4000U)            /* 固定 200 ms 堵转窗 = 4000 个 20 kHz 快环拍 */
+#define BOARD_ENC_FREEZE_MIN_COUNTS (273U)        /* 20 rpm * 0.2 s * 4096 / 60 = 273 格 */
+#define BOARD_ENC_FREEZE_MAX_LOW_WINS (10U)       /* 单 4000 拍窗内最多累计容忍 10 个低实测电流慢窗 */
+#define BOARD_M43_SPEED_MAX_RPM (2000.0f)         /* 速度指令软限幅 (rpm) */
+#define BOARD_M43_OVERSPEED_RPM (3000.0f)         /* 速度模式超速红线 (rpm) */
+#define BOARD_M43_IQ_LIMIT_A (1.5f)               /* 速度模式默认及硬限幅 Iq (A，再与 BOARD_I_CMD_MAX_A 取小) */
+#define BOARD_M43_SPEED_KP_DEFAULT (0.010f)       /* 速度环起步比例增益 A/(rad/s) */
+#define BOARD_M43_SPEED_KI_DEFAULT (0.15f)        /* 速度环起步积分增益 A/rad */
+#define BOARD_M43_ACCEL_DEFAULT_RPM_S (2000.0f)   /* 默认斜坡加速度 (rpm/s) */
+#define BOARD_M43_ACCEL_MAX_RPM_S (5000.0f)       /* 最大允许斜坡加速度 (rpm/s) */
+#define BOARD_M43_REGEN_ENTER_V (27.0f)           /* 提前介入再生限流母线电压 (V，29.0 V 留作验收线) */
+#define BOARD_M43_REGEN_EXIT_V (26.0f)            /* 退出再生限流母线电压 (V) */
+#define BOARD_M43_REGEN_DEADBAND_RPM (50.0f)      /* 再生方向有效转速门限 (rpm) */
+#define BOARD_M43_CURR_ROT_RECOVER_A_S (20.0f)    /* CURR_ROT 再生解限后 Iq 平滑恢复斜率 (A/s，防止一步回跳) */
+#define BOARD_PWM_PERIOD_CYCLES (8500UL)          /* 20 kHz 单拍 DWT 周期数 (50 us @ 170 MHz) */
+#define BOARD_IRQ_SHORT_GAP_MIN_CYCLES (12750UL)  /* 1.5 拍 DWT 间隔 (75 us)，短缺拍 1~3 拍识别门槛 */
+#define BOARD_IRQ_MAX_GAP_CYCLES (38250UL)        /* DWT 间隔 >= 4.5 拍 (225 us @ 170 MHz) 即整 IRQ 缺失 */
 #endif                                    /* BOARD_CFG_H */

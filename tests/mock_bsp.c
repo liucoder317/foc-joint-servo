@@ -11,6 +11,7 @@ static uint32_t s_auto_adc_subtick = 0U;
 static uint32_t s_get_tick_spin_cnt = 0U;
 static uint32_t s_last_polled_tick = 0U;
 static bool s_in_get_tick = false;
+static uint32_t s_basepri_depth = 0U;
 
 void MockBsp_Reset(void)
 {
@@ -41,6 +42,7 @@ void MockBsp_Reset(void)
     s_get_tick_spin_cnt = 0U;
     s_last_polled_tick = 0U;
     s_in_get_tick = false;
+    s_basepri_depth = 0U;
 }
 
 void MockBsp_SetVbusVolts(float vbus_v)
@@ -112,6 +114,12 @@ void BSP_Power_SetDuty(float du, float dv, float dw)
     g_mock_bsp.last_duty[1] = dv;
     g_mock_bsp.last_duty[2] = dw;
     g_mock_bsp.set_duty_cnt++;
+    if (g_mock_bsp.set_duty_hook != NULL)
+    {
+        void (*hook)(void) = g_mock_bsp.set_duty_hook;
+        g_mock_bsp.set_duty_hook = NULL;
+        hook();
+    }
 }
 
 void BSP_Power_PreparePwm(void)
@@ -243,6 +251,7 @@ uint32_t BSP_Power_GetTickMs(void)
 uint32_t BSP_Power_EnterCritical(void)
 {
     g_mock_bsp.critical_enter_cnt++;
+    s_basepri_depth++;
     if (g_mock_bsp.inject_break_on_enter_critical)
     {
         /* 模拟进 BASEPRI 临界区后、进入 PRIMASK 置 MOE 之前瞬间被优先级 0 Break 抢占 */
@@ -255,6 +264,10 @@ uint32_t BSP_Power_EnterCritical(void)
 void BSP_Power_ExitCritical(uint32_t saved_basepri)
 {
     (void)saved_basepri;
+    if (s_basepri_depth > 0U)
+    {
+        s_basepri_depth--;
+    }
     g_mock_bsp.critical_exit_cnt++;
 }
 
@@ -442,7 +455,9 @@ uint32_t BSP_Encoder_GetCycles(void)
         {
             g_mock_bsp.enc_cycles += g_mock_bsp.enc_cycles_step_on_read;
         }
-        else if (g_mock_bsp.auto_adc_on_tick)
+        /* PB9 为高表示已在 ADC ISR 内，读取 DWT 不能重入同一中断。 */
+        else if (g_mock_bsp.auto_adc_on_tick && !g_mock_bsp.debug_pin &&
+                 (g_mock_bsp.primask_depth == 0U) && (s_basepri_depth == 0U))
         {
             (void)BSP_Power_GetTickMs();
         }

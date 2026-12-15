@@ -18,7 +18,8 @@ typedef enum
     SERVO_MODE_VF = 0,     /* VF 开环旋转矢量 */
     SERVO_MODE_STATIC_VEC, /* 门禁 1：静态固定矢量（Vd @ static_theta） */
     SERVO_MODE_CURR_LOCK,  /* M3.1-B：锁轴固定电角度（theta_e=0）电流闭环 */
-    SERVO_MODE_CURR_ROT    /* M4.2：有感低速旋转电流闭环（Id=0，手控小 Iq） */
+    SERVO_MODE_CURR_ROT,   /* M4.2：有感低速旋转电流闭环（Id=0，手控小 Iq） */
+    SERVO_MODE_SPEED       /* M4.3：1 kHz 有感速度闭环 + 20 kHz 再生限流 */
 } ServoDriveMode_t;
 
 typedef struct
@@ -42,7 +43,7 @@ typedef struct
     /* M3.0 控制、时序基线与录波遥测 */
     volatile uint8_t pwm_enable_cmd; /* Live Watch：默认 0（安全封波 IDLE）；置 1 执行预检并安全开波 */
     volatile uint8_t scope_cmd;      /* Live Watch：1=Arm 录波，2=安全态导出 CSV（执行后清 0） */
-    volatile uint8_t drive_mode;     /* 0=VF，1=STATIC_VEC，2=CURR_LOCK */
+    volatile uint8_t drive_mode;     /* 0=VF，1=STATIC_VEC，2=CURR_LOCK，3=CURR_ROT，4=SPEED */
     volatile float static_vd_cmd;    /* 静态固定矢量 Vd (V)，硬限幅 [0, BOARD_STATIC_MAX_V] */
     volatile float static_theta_cmd; /* 静态固定矢量电角度 (rad)，如 0 / 2.094 / 4.189 */
 
@@ -70,7 +71,7 @@ typedef struct
     volatile float timing_max_us;           /* 峰值耗时 (us)，1 ms 慢环换算 */
 
     /* 主栈运行期高水位遥测（基于启动 0xA5A5A5A5 染色，1 ms 慢环刷新） */
-    volatile uint32_t stack_size_bytes; /* 主栈总容量 (B)，默认 2048 B */
+    volatile uint32_t stack_size_bytes; /* 主栈总容量 (B)，取自链接符号 */
     volatile uint32_t stack_peak_bytes; /* 运行期历史峰值已用栈深 (B) */
     volatile float stack_peak_pct;      /* 历史峰值栈占用率 (%)，验收红线 < 60% */
 
@@ -111,6 +112,27 @@ typedef struct
     volatile int16_t zero_cal_travel_neg; /* -30° -> 0° 斜坡位移（乘 DIR，格），理论约 +85 */
     volatile int16_t zero_cal_travel_pos; /* +30° -> 0° 斜坡位移（乘 DIR，格），理论约 -85 */
     volatile int16_t zero_cal_spread_abz; /* 两侧锁定位置差 (格)，反映摩擦滞后 */
+
+    /* M4.3 1 kHz 速度环、20 kHz 再生限流、降采样录波与母线峰值锁存 */
+    volatile float speed_ref_rpm_cmd;         /* 目标机械转速 (rpm)，限幅 [-BOARD_M43_SPEED_MAX_RPM, +BOARD_M43_SPEED_MAX_RPM] */
+    volatile float speed_kp_cmd;              /* 速度环 Kp (A/(rad/s)) */
+    volatile float speed_ki_cmd;              /* 速度环 Ki (A/rad) */
+    volatile float speed_accel_cmd;           /* 斜坡加速度 (rpm/s)，限幅 (0, BOARD_M43_ACCEL_MAX_RPM_S] */
+    volatile float speed_step_target_rpm;     /* 速度阶跃测试目标转速 (rpm) */
+    volatile uint8_t speed_step_trigger_cmd;  /* Live Watch 置 1：Arm 降采样录波并在第 32 帧后触发速度阶跃 */
+    volatile uint16_t scope_decim_cmd;        /* 速度模式录波降采样因子（20/40/80/200，默认 20） */
+    volatile uint8_t vbus_peak_clear_cmd;     /* Live Watch 置 1：请求 20 kHz ISR 单写者清零 vbus_peak_v */
+    volatile float speed_ramp_rpm;            /* 斜坡限幅后的当前参考转速 (rpm) */
+    volatile float speed_iq_req;              /* 1 kHz 速度 PI 限幅前试算期望 Iq (A) */
+    volatile float speed_iq_eff;              /* 1 kHz 速度 PI 围栏内发布输出 Iq (A) */
+    volatile float iq_ref_applied;            /* 20 kHz 最终经再生围栏夹紧送入电流环的 Iq (A) */
+    volatile uint8_t speed_pi_sat;            /* 最近一拍速度 PI 是否触发非对称饱和 (1/0) */
+    volatile uint8_t regen_active;            /* 再生限流母线高压滞回锁存态 (1/0) */
+    volatile uint8_t regen_clamped;           /* 最近一拍 20 kHz 是否实际因再生围栏压紧指令 (1/0) */
+    volatile int8_t regen_dir_state;          /* 再生方向可信度：+1 正转，-1 反转，0 不可信(高压时双封[0,0]) */
+    volatile float vbus_peak_v;               /* 20 kHz 单写者锁存历史最高母线电压 (V) */
+    volatile uint32_t speed_step_consume_seq; /* 速度阶跃首次被 1 kHz 慢环消费的真实 ISR 拍号 */
+    volatile uint32_t speed_step_ccr_seq;     /* 速度阶跃新电流指令首次实际送入 CCR 的真实 ISR 拍号 */
 } ServoTelemetry_t;
 
 extern ServoTelemetry_t g_servo;

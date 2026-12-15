@@ -4,6 +4,12 @@
 #include <stdint.h>
 #include <string.h>
 
+#if defined(__ARMCC_VERSION)
+#define FOC_ENC_SLOW_FUNC __attribute__((noinline, section(".text.foc_slow")))
+#else
+#define FOC_ENC_SLOW_FUNC
+#endif
+
 static const float FOC_ENCODER_TWO_PI = 6.2831853071795864769f;
 
 /* 32 位无符号饱和加法：先判余量，杜绝溢出回绕 */
@@ -424,7 +430,7 @@ bool FOC_Encoder_UpdateAngleCheckedMt(FocEncoder_t *enc,
     return true;
 }
 
-bool FOC_Encoder_UpdateSpeedMt(FocEncoder_t *enc, float fast_ts_s)
+FOC_ENC_SLOW_FUNC bool FOC_Encoder_UpdateSpeedMt(FocEncoder_t *enc, float fast_ts_s)
 {
     if ((enc == NULL) || (!enc->initialized) || (!enc->mt_configured) ||
         !isfinite(fast_ts_s) || (fast_ts_s <= 0.0f) ||
