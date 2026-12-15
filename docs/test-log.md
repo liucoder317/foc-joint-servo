@@ -317,3 +317,28 @@
 | **`PB9` 高电平脉宽（悬停实测）** | 未测 | **`9.125 µs`**（`Duty 18.23%`，周期 `50.042 µs`、低电平 `40.917 µs`） | `< 20.0 µs` | **通过** |
 | **主栈峰值与运行状态** | `584 B (28.52%)` | **`584 B / 2048 B (28.52%)`**；正反转 `+979.2 / +962.7 / -906.7 rpm`，`vbus_v = 23.96–23.98 V`，`fault_mask = 0` | 主栈 `< 60%` 且 0 故障 | **通过** |
 | **边界与后续** | — | 本批 Logic 2 框选统计了 66 拍频率/周期抖动与单根高电平脉宽 `9.125 µs`，未单独导出含 1 kHz 同拍的 `Positive Width Max` 统计，留待 M4.3 速度环带载压测时一并复核；因单靠位掩码已压至 `12.35 µs ≤ 14.0 µs`，硬件 CORDIC 降为后续可选增效项，M4.2 耗时门禁正式解除 | 边界明确 | **M4.2 全项门禁通关** |
+
+---
+
+## M4.3 Stage C 1 kHz 速度闭环、27/26 V 再生限流与保护实板验收（2026-12-15）
+
+- **目标**：验证 `ace8105` 接入的 1 kHz 软 M/T 速度闭环（`SERVO_MODE_SPEED = 4`）、20 kHz `27.0 / 26.0 V` 提前再生限流围栏、降采样录波（`20/40/80/200` 分频）及固定 4000 拍净位移堵转 / 超速保护在 **24 V 裸轴** 真机上的全项达标。
+- **硬件与工况**：24.00 V 直流电源、**裸轴**（未装手轮，避免能量未核算前急减速过压）、沿用本套配对电零位 `BOARD_ENC_ZERO_ABZ = 617` / `BOARD_ENC_ZERO_VALID = 1U`；串口 `USART3 @ 921600 8N1` 导出录波 CSV；Logic 2 采样 `PB9` 20 kHz ISR 波形。
+- **1. 首次上板暴露的热路径超标与优化闭环**：
+  - 首次烧录原始 `ace8105` 在 `drive_mode = 4` / `200 rpm` 空载旋转时实测 `TRGO2→CCR` 常态 `0x0988 (2440 ticks = 14.35 µs)`、峰值 **`0x0A76 (2678 ticks = 15.75 µs)`**（PB9 常态 `~12.3 µs`），超出 **`≤ 2380 ticks (14.0 µs)`** 硬红线。
+  - 经 `fromelf -c` 与 `.map` 定位：`Servo_App_OnAdcIrq` 膨胀至 `6660 B` 导致写 CCR 前的 `BSP_Power_SetDuty`、`regen_fence_clamps`（每拍 2 次）、`sinf`/`cosf`/`rredf` 均走 Veneer 跨区跳回 4-WS Flash，且非 2 的幂 64 位软除法残留在内联体中。
+  - **两步热路径收敛**：① `foc_encoder.c` 将非 2 的幂 64 位软除法抽离至 `.text.foc_slow`；`servo_app.c` 强制内联 `regen_fence_clamps`、合并重复 DWT 读取并将冷故障块抽离至 `.text.servo_slow`；② `foc_transform.c` 将 `FOC_SinCos` 改为单次 Cody-Waite 归约 + 9/8 阶多项式同算（`[-2π, 2π]` 精度 `≤ 1e-6`，超 `±64 rad`/NaN 回退标准库），`firmware_ccmram.sct` 将 `FOC_Fra_Step` 移回 Flash、把 `BSP_Power_SetDuty` 与 `FOC_SinCos` 迁入零等待 CCMRAM。
+  - **优化后离线核验**：Keil AC6 V6.19 **`0 Error(s), 0 Warning(s)`**、`ER_CCMRAM = 9060 / 10240 B`（剩余 `1180 B`，反汇编确认写 CCR 前零 Flash 跨区调用）；主机单测 **`91/91 PASS`**（`test_foc 35` + `test_servo 48` + `test_can_proto 8`）；`tools/check_repo.py` 全绿。
+- **2. 24 V 裸轴全项真机验收结果**：
+
+| 验收项 | 真机实测结果 | 目标门槛 | 结论 |
+| :--- | :--- | :--- | :---: |
+| **封波冷启动与低速双向闭环** | 封波态 `state = IDLE`、`vbus_v = 23.96 V`、`enc_init_ok = enc_spi_ok = enc_zero_valid = 1`、`fault_mask = 0`；切 `drive_mode = 4`、`0 rpm` 安全开波后 `enc_ready = 1` 零飞车，`±200 rpm` 与归零跟踪平稳（`+200 rpm` 实测 `196.8～209.5 rpm`、`iq_meas ≈ 0.11～0.16 A`） | 稳态跟踪、无飞车、0 故障 | **通过** |
+| **最坏快环耗时 `TRGO2→CCR`** | 优化后 `200 rpm` + 降采样录波同拍常态 `0x8D8 (2264 ticks = 13.32 µs)`、峰值 **`0x8F3 (2291 ticks = 13.48 µs)`**（比原始 `ace8105` 降 **`-2.28 µs`**）；全流程含 `27.6 V` 再生介入与 `500/1000 rpm` 压测总峰值 **`0x92D (2349 ticks = 13.82 µs)`**、`timing_overrun_cnt = 0` | `≤ 2380 ticks (14.0 µs)` 且 `overrun = 0` | **通过** |
+| **`PB9` 逻辑分析仪与主栈水位** | Logic 2 框选 `82.49 ms`（`1.65 k` 拍）：`f_mean = 19.997 kHz`（`19.917～20.067 kHz`）、`T_std = 28.5 ns`；优化后单拍高电平脉宽 **`~11.0 µs`**（优化前 `~12.3 µs`）；主栈运行峰值 `616 B / 2560 B (24.06%)`，含串口 CSV 导出峰值 **`1008 B / 2560 B (39.38%)`** | 周期 `~50 µs`、脉宽 `< 20 µs`、主栈 `< 60%` | **通过** |
+| **`0 → 500 rpm` 速度阶跃 `--strict` 验收** | `curr_v_debug_max = 6 V`、`scope_decim_cmd = 40`（500 Hz / 510 ms）、`speed_step_target_rpm = 500` 触发并串口导出 256 帧干净 CSV（[m4_speed_step_500rpm.csv](assets/m4_speed_step_500rpm.csv)）。实跑 `plot_m4_speed.py --strict --target-rpm 500 --decim 40 --require-step` 输出：**`[M4_SPEED] PASS`**（`frames=256`, `dseq=[40,40]`, `overshoot=7.33%`, `settled=146.0 ms`, `vbus_peak=24.240 V`, `timing_peak=2291 ticks / 13.48 us`, `gap=0`, `fault=0`, `step_idx=33`） | 超调 `≤ 10%`、`vbus < 29.0 V`、`timing ≤ 2380`、0 故障、0 GAP | **通过** |
+| **`27 / 26 V` 再生限流全链路** | 直流电源调压核验：① `27.3～27.6 V` 触发 `regen_active = 1`；② 回落 `26.5 V` 滞回保持 `regen_active = 1`，`SPEED` 模式按设计冻结减速斜坡不倒灌；③ `CURR_ROT` 正转（`1.5 V / +0.4 A`，`regen_dir_state = +1`）下在 `26.5 V` 施加 `iq_ref_cmd = -0.3 A`，实测 `regen_clamped = 1` 且 `iq_ref_applied` 硬夹紧至 `0`；④ 回落 `24.0 V (≤ 26.0 V)` 立即退出 `regen_active = 0`；⑤ 裸轴 `24 V` 下 `1000 → 0 rpm` 减速实测 `vbus_peak_v = 26.79 V`（`< 29.0 V`） | 滞回准确、发电象限硬夹零、母线 `< 29.0 V` | **通过** |
+| **超速与受控堵转冻结保护** | ① `CURR_ROT`（`3.0 V / +0.4 A`）裸轴加速越过 `1500 rpm`（定格 `1523.44 rpm`）立即封波并锁存 `state = FAULT`、`first_fault = 0x00000100 (SERVO_FAULT_OVERSPEED)`；② `SPEED` 模式设 `iq_limit_cmd = 0.6 A / curr_v_debug_max = 4 V`，手捏裸轴给 `200 rpm`，200 ms 窗满足净位移 `< 273` 格与高电流门限后瞬间撤力封波，锁存 `state = FAULT`、`fault_mask = first_fault = 0x00000080 (SERVO_FAULT_ENC_ERR)` | 双保护精准锁存且自动清指令 | **通过** |
+| **边界声明** | 本轮全项为 **24 V 裸轴** 实测；手轮/惯性负载急减速制动须待后续带载能量与母线吸能余量核算后再放行；`PB9` 含 1 kHz 慢环同拍的 `Positive Width Max` 统计卡片未单独截取（以 `82.49 ms` 连续 `f_mean=19.997 kHz / T_std=28.5 ns`、常规单拍 `~11.0 µs` 及 `timing_overrun_cnt=0` 交叉佐证无超期） | 边界明确 | **M4.3 Stage C 全项通关** |
+
+![M4.3 Stage C 24 V 裸轴 0→500 rpm 速度阶跃实测波形](images/m4_3_speed_step_500rpm.svg)

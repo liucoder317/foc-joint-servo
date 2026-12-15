@@ -2042,6 +2042,48 @@ static void test_encoder_pow2_fastpath_and_general_bounds(void)
     ASSERT_FLOAT_NEAR(enc.elec_angle_rad, two_pi / 4.0f, 1e-6f);
 }
 
+static void test_sincos_fast_precision_and_fallback(void)
+{
+    /* 1. FOC 主工作区间 [-2*pi, +2*pi] 误差 <= 1e-6，多圈扩展区间 [-20*pi, +20*pi] 误差 <= 3e-6 */
+    for (int i = -630; i <= 630; i++)
+    {
+        const float theta = (float)i * 0.01f;
+        const FocSinCos_t sc = FOC_SinCos(theta);
+        ASSERT_FLOAT_NEAR(sc.sin_val, sinf(theta), 1e-6f);
+        ASSERT_FLOAT_NEAR(sc.cos_val, cosf(theta), 1e-6f);
+        ASSERT_FLOAT_NEAR((sc.sin_val * sc.sin_val) + (sc.cos_val * sc.cos_val), 1.0f, 1e-5f);
+    }
+    for (int i = -6300; i <= 6300; i += 7)
+    {
+        const float theta = (float)i * 0.01f;
+        const FocSinCos_t sc = FOC_SinCos(theta);
+        ASSERT_FLOAT_NEAR(sc.sin_val, sinf(theta), 3e-6f);
+        ASSERT_FLOAT_NEAR(sc.cos_val, cosf(theta), 3e-6f);
+        ASSERT_FLOAT_NEAR((sc.sin_val * sc.sin_val) + (sc.cos_val * sc.cos_val), 1.0f, 1e-5f);
+    }
+
+    /* 2. 象限边界与快速/回退分界点（±64 rad、±2500 rad） */
+    const float edge_angles[] = {
+        -2500.0f, -64.001f, -64.0f, -TEST_PI, -0.5f * TEST_PI,
+        0.0f, 0.25f * TEST_PI, 0.5f * TEST_PI, TEST_PI, 1.5f * TEST_PI,
+        TEST_TWO_PI, 64.0f, 64.001f, 2500.0f
+    };
+    for (size_t i = 0U; i < (sizeof(edge_angles) / sizeof(edge_angles[0])); i++)
+    {
+        const FocSinCos_t sc = FOC_SinCos(edge_angles[i]);
+        ASSERT_FLOAT_NEAR(sc.sin_val, sinf(edge_angles[i]), 1e-5f);
+        ASSERT_FLOAT_NEAR(sc.cos_val, cosf(edge_angles[i]), 1e-5f);
+    }
+
+    /* 3. NaN / Inf 回退标准库返回 NaN，绝不输出伪有限数 */
+    const FocSinCos_t sc_nan = FOC_SinCos(NAN);
+    ASSERT_TRUE(isnan(sc_nan.sin_val));
+    ASSERT_TRUE(isnan(sc_nan.cos_val));
+    const FocSinCos_t sc_inf = FOC_SinCos(INFINITY);
+    ASSERT_TRUE(isnan(sc_inf.sin_val));
+    ASSERT_TRUE(isnan(sc_inf.cos_val));
+}
+
 int main(int argc, char **argv)
 {
     RUN_TEST(test_clarke_known_points);
@@ -2078,6 +2120,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_speed_ramp_directions_zero_dt_overflow_and_guards);
     RUN_TEST(test_regen_limiter_hysteresis_bidirectional_deadband_and_guards);
     RUN_TEST(test_encoder_pow2_fastpath_and_general_bounds);
+    RUN_TEST(test_sincos_fast_precision_and_fallback);
 
     if ((argc >= 2) && (g_test_failed == 0))
     {

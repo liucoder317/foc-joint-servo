@@ -35,25 +35,10 @@ static void encoder_clear_mt_runtime(FocEncoder_t *enc)
     enc->mt_ticks_since_last_edge = 0U;
 }
 
-/* 根据累计格数与零点偏移，更新 [0, 2π) 机械角度和电角度 */
-static void encoder_update_angles(FocEncoder_t *enc)
+/* 非 2 的幂通用回退：留置 Flash 避免把 64 位软除法带入 20 kHz CCMRAM 热路径 */
+FOC_ENC_SLOW_FUNC static void encoder_update_angles_non_pow2(FocEncoder_t *enc)
 {
-    if (enc->cpr_is_pow2)
-    {
-        /* 减法前先分别转无符号截断，规避 int64 有符号溢出 UB；对 2^k 模数，
-         * 二补码低 32 位差值按位与 (cpr - 1) 数学上恒等于非负欧几里得余数 [0, cpr - 1] */
-        const uint32_t total_u32 = (uint32_t)(uint64_t)enc->total_counts;
-        const uint32_t zero_u32 = (uint32_t)(uint64_t)(int64_t)enc->zero_offset_counts;
-        const uint32_t wrapped_u32 = (total_u32 - zero_u32) & enc->cpr_mask;
-        /* 无符号 32 位乘积模 2^32 回绕后再与 (2^k - 1) 相与，恒等于模 2^k */
-        const uint32_t elec_u32 = (wrapped_u32 * (uint32_t)enc->cfg.pole_pairs) & enc->cpr_mask;
-
-        enc->mech_angle_rad = (float)wrapped_u32 * enc->inv_cpr_two_pi;
-        enc->elec_angle_rad = (float)elec_u32 * enc->inv_cpr_two_pi;
-        return;
-    }
-
-    /* 非 2 的幂通用回退：先分别取余再扣偏置避免 int64 减法溢出，保持原除法舍入行为 */
+    /* 先分别取余再扣偏置避免 int64 减法溢出，保持原除法舍入行为 */
     const int64_t cpr = (int64_t)enc->cfg.cpr;
     int64_t total_mod = enc->total_counts % cpr;
     if (total_mod < 0)
@@ -75,6 +60,27 @@ static void encoder_update_angles(FocEncoder_t *enc)
 
     const uint32_t elec_u32 = (uint32_t)(((int64_t)wrapped_u32 * (int64_t)enc->cfg.pole_pairs) % cpr);
     enc->elec_angle_rad = ((float)elec_u32 / (float)enc->cfg.cpr) * FOC_ENCODER_TWO_PI;
+}
+
+/* 根据累计格数与零点偏移，更新 [0, 2π) 机械角度和电角度 */
+static void encoder_update_angles(FocEncoder_t *enc)
+{
+    if (enc->cpr_is_pow2)
+    {
+        /* 减法前先分别转无符号截断，规避 int64 有符号溢出 UB；对 2^k 模数，
+         * 二补码低 32 位差值按位与 (cpr - 1) 数学上恒等于非负欧几里得余数 [0, cpr - 1] */
+        const uint32_t total_u32 = (uint32_t)(uint64_t)enc->total_counts;
+        const uint32_t zero_u32 = (uint32_t)(uint64_t)(int64_t)enc->zero_offset_counts;
+        const uint32_t wrapped_u32 = (total_u32 - zero_u32) & enc->cpr_mask;
+        /* 无符号 32 位乘积模 2^32 回绕后再与 (2^k - 1) 相与，恒等于模 2^k */
+        const uint32_t elec_u32 = (wrapped_u32 * (uint32_t)enc->cfg.pole_pairs) & enc->cpr_mask;
+
+        enc->mech_angle_rad = (float)wrapped_u32 * enc->inv_cpr_two_pi;
+        enc->elec_angle_rad = (float)elec_u32 * enc->inv_cpr_two_pi;
+        return;
+    }
+
+    encoder_update_angles_non_pow2(enc);
 }
 
 bool FOC_Encoder_Init(FocEncoder_t *enc, const FocEncoderCfg_t *cfg, uint16_t init_raw_cnt)

@@ -33,9 +33,11 @@
 #if defined(__ARMCC_VERSION)
 #define SERVO_APP_SLOW_FUNC __attribute__((noinline, section(".text.servo_slow")))
 #define SERVO_APP_NOINLINE __attribute__((noinline))
+#define SERVO_APP_ALWAYS_INLINE __attribute__((always_inline)) inline
 #else
 #define SERVO_APP_SLOW_FUNC
 #define SERVO_APP_NOINLINE
+#define SERVO_APP_ALWAYS_INLINE inline
 #endif
 
 /* 14 个对数分布扫频点（50~2000 Hz，在 20 kHz 采样下均具备精确整周期采样拍数，零频谱泄漏） */
@@ -168,8 +170,8 @@ static float clamp_finite_range(float val, float min_v, float max_v, float fallb
     return val;
 }
 
-/* 先排除普通对称限流，仅标记再生围栏在受限方向上的额外削减。 */
-static inline bool regen_fence_clamps(float iq_request, float iq_lim)
+/* 先排除普通对称限流，仅标记再生围栏在受限方向上的额外削减（强制内联消除写 CCR 前 Flash 跳转）。 */
+static SERVO_APP_ALWAYS_INLINE bool regen_fence_clamps(float iq_request, float iq_lim)
 {
     if (s_win_regen_forbid_mask == 0U)
     {
@@ -1227,6 +1229,47 @@ SERVO_APP_NOINLINE void Servo_App_Init(void)
     update_stack_watermark();
 }
 
+SERVO_APP_SLOW_FUNC static void handle_dwt_gap_fault_cold(void)
+{
+    BSP_Power_EmergencyDisablePwm();
+    Servo_Fault_Latch(SERVO_FAULT_ADC_ERR);
+    s_fault_gen++;
+    s_cmd_reset_req = 1U;
+    s_speed_iq_held = 0.0f;
+    s_curr_rot_iq_eff = 0.0f;
+    s_curr_rot_regen_recovering = false;
+    if (Servo_Enc_IsReady())
+    {
+        Servo_Enc_MarkDirectionDirty();
+    }
+    sync_fault_telemetry();
+}
+
+SERVO_APP_SLOW_FUNC static void handle_fault_or_reset_cold(void)
+{
+    /* 严格单写者：故障/待复位态 ISR 绝不写双缓冲槽、g_servo.*_cmd、PI 或 s_fra，仅封波并清输出遥测 */
+    if (Servo_Fault_HasAny())
+    {
+        BSP_Power_EmergencyDisablePwm();
+        s_fault_gen++;
+        s_cmd_reset_req = 1U;
+        sync_fault_telemetry();
+    }
+    if (s_fra_active)
+    {
+        s_fra_active = false;
+        s_fra_abort_req = true;
+    }
+    s_speed_iq_held = 0.0f;
+    s_curr_rot_iq_eff = 0.0f;
+    s_curr_rot_regen_recovering = false;
+    g_servo.vd_req = 0.0f;
+    g_servo.vd_eff = 0.0f;
+    g_servo.iq_ref_applied = 0.0f;
+    g_servo.pi_sat = 0U;
+    g_servo.regen_clamped = 0U;
+}
+
 void Servo_App_OnAdcIrq(void)
 {
     static uint16_t raw[3];
@@ -1243,6 +1286,7 @@ void Servo_App_OnAdcIrq(void)
 
     /* 整 IRQ 缺失与短缺拍（1~3 拍）独立硬件 DWT 时间证据：>=225 us 立即封波，[75,225) us 补记真实缺拍并撤方向信任 */
     uint32_t missed_irqs = 0U;
+    uint32_t rot_dwt_now = 0U;
     if (!rot_running_pre)
     {
         s_irq_dwt_valid = false;
@@ -1250,24 +1294,13 @@ void Servo_App_OnAdcIrq(void)
     }
     else
     {
-        const uint32_t dwt_now = BSP_Encoder_GetCycles();
+        rot_dwt_now = BSP_Encoder_GetCycles();
         if (s_irq_dwt_valid)
         {
-            const uint32_t dwt_delta = (uint32_t)(dwt_now - s_last_irq_dwt);
+            const uint32_t dwt_delta = (uint32_t)(rot_dwt_now - s_last_irq_dwt);
             if (dwt_delta >= BOARD_IRQ_MAX_GAP_CYCLES)
             {
-                BSP_Power_EmergencyDisablePwm();
-                Servo_Fault_Latch(SERVO_FAULT_ADC_ERR);
-                s_fault_gen++;
-                s_cmd_reset_req = 1U;
-                s_speed_iq_held = 0.0f;
-                s_curr_rot_iq_eff = 0.0f;
-                s_curr_rot_regen_recovering = false;
-                if (Servo_Enc_IsReady())
-                {
-                    Servo_Enc_MarkDirectionDirty();
-                }
-                sync_fault_telemetry();
+                handle_dwt_gap_fault_cold();
             }
             else if (dwt_delta >= BOARD_IRQ_SHORT_GAP_MIN_CYCLES)
             {
@@ -1275,18 +1308,7 @@ void Servo_App_OnAdcIrq(void)
                     (dwt_delta + (BOARD_PWM_PERIOD_CYCLES / 2U)) / BOARD_PWM_PERIOD_CYCLES;
                 if (step_ticks > BOARD_ENC_MT_MAX_DT_TICKS)
                 {
-                    BSP_Power_EmergencyDisablePwm();
-                    Servo_Fault_Latch(SERVO_FAULT_ADC_ERR);
-                    s_fault_gen++;
-                    s_cmd_reset_req = 1U;
-                    s_speed_iq_held = 0.0f;
-                    s_curr_rot_iq_eff = 0.0f;
-                    s_curr_rot_regen_recovering = false;
-                    if (Servo_Enc_IsReady())
-                    {
-                        Servo_Enc_MarkDirectionDirty();
-                    }
-                    sync_fault_telemetry();
+                    handle_dwt_gap_fault_cold();
                 }
                 else if (step_ticks > 1U)
                 {
@@ -1294,7 +1316,7 @@ void Servo_App_OnAdcIrq(void)
                 }
             }
         }
-        s_last_irq_dwt = dwt_now;
+        s_last_irq_dwt = rot_dwt_now;
         s_irq_dwt_valid = true;
     }
 
@@ -1386,7 +1408,7 @@ void Servo_App_OnAdcIrq(void)
         bool idle_large_gap = false;
         if (Servo_Enc_IsReady())
         {
-            const uint32_t dwt_now = BSP_Encoder_GetCycles();
+            const uint32_t dwt_now = rot_running_pre ? rot_dwt_now : BSP_Encoder_GetCycles();
             if (!rot_running_pre && s_isr_enc_was_ready)
             {
                 idle_large_gap = (enc_gap_before >= BOARD_ENC_MT_MAX_DT_TICKS);
@@ -1465,27 +1487,7 @@ void Servo_App_OnAdcIrq(void)
 
     if (Servo_Fault_HasAny() || (s_cmd_reset_req != 0U))
     {
-        /* 严格单写者：故障/待复位态 ISR 绝不写双缓冲槽、g_servo.*_cmd、PI 或 s_fra，仅封波并清输出遥测 */
-        if (Servo_Fault_HasAny())
-        {
-            BSP_Power_EmergencyDisablePwm();
-            s_fault_gen++;
-            s_cmd_reset_req = 1U;
-            sync_fault_telemetry();
-        }
-        if (s_fra_active)
-        {
-            s_fra_active = false;
-            s_fra_abort_req = true;
-        }
-        s_speed_iq_held = 0.0f;
-        s_curr_rot_iq_eff = 0.0f;
-        s_curr_rot_regen_recovering = false;
-        g_servo.vd_req = 0.0f;
-        g_servo.vd_eff = 0.0f;
-        g_servo.iq_ref_applied = 0.0f;
-        g_servo.pi_sat = 0U;
-        g_servo.regen_clamped = 0U;
+        handle_fault_or_reset_cold();
     }
     else if (s_calib_done && (g_servo.state == SERVO_STATE_RUNNING))
     {

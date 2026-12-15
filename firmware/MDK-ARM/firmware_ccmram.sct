@@ -13,13 +13,14 @@ LR_IROM1 0x08000000 0x00020000  {    ; Load Region: 128 KB Flash
    .ANY (+XO)
   }
 
-  ER_CCMRAM 0x10000000 0x00002800  { ; 10 KB Zero-Wait-State CCMSRAM（仅收 20 kHz 写 CCR 前热路径与 Break ISR，1 kHz 慢环留 Flash）
+  ER_CCMRAM 0x10000000 0x00002800  { ; 10 KB Zero-Wait-State CCMSRAM（仅收 20 kHz 写 CCR 前热路径与 Break ISR，1 kHz 慢环与 FRA 留 Flash）
    * (.text.TIM1_BRK_TIM15_IRQHandler)
    * (.text.ADC1_2_IRQHandler)
    * (.text.Servo_App_OnAdcIrq)
+   * (.text.BSP_Power_SetDuty)
+   * (.text.FOC_SinCos)
    * (.text.FOC_Pi_StepDQ)
    * (.text.FOC_Svpwm*)
-   * (.text.FOC_Fra_Step)
   }
 
   RW_IRAM_STACK 0x20000000 UNINIT 0x00000A00  { ; 2.5 KB 主栈位于 SRAM1 底部 UNINIT 段（不自动清零，向下溢出即踩非法地址触发硬件 Fault 急停）

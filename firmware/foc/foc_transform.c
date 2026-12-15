@@ -1,13 +1,66 @@
 #include "foc_transform.h"
 #include <math.h>
+#include <stdint.h>
 
 #define FOC_INV_SQRT3 (0.577350269f) /* 1 / sqrt(3)，用于等幅值 Clarke 乘法化简 */
+#define FOC_INV_HALF_PI (0.63661977236758134308f)
+#define FOC_HALF_PI_HI (1.57079637050628662109f)
+#define FOC_HALF_PI_LO (-4.37113900018624283e-8f)
+#define FOC_SINCOS_FAST_LIMIT (64.0f)
 
-FocSinCos_t FOC_SinCos(float theta_rad)
+#if defined(__ARMCC_VERSION)
+#define FOC_TRANS_SLOW_FUNC __attribute__((noinline, section(".text.foc_slow")))
+#else
+#define FOC_TRANS_SLOW_FUNC
+#endif
+
+FOC_TRANS_SLOW_FUNC static FocSinCos_t foc_sincos_fallback(float theta_rad)
 {
     FocSinCos_t sc;
     sc.sin_val = sinf(theta_rad);
     sc.cos_val = cosf(theta_rad);
+    return sc;
+}
+
+FocSinCos_t FOC_SinCos(float theta_rad)
+{
+    if (!isfinite(theta_rad) || (theta_rad > FOC_SINCOS_FAST_LIMIT) || (theta_rad < -FOC_SINCOS_FAST_LIMIT))
+    {
+        return foc_sincos_fallback(theta_rad);
+    }
+
+    /* 单次 Cody-Waite 归约到 [-pi/4, pi/4]，同拍一次多项式求 sin/cos（误差 < 2e-7，满 float32 精度） */
+    const float scaled = theta_rad * FOC_INV_HALF_PI;
+    const int32_t quad = (int32_t)((scaled >= 0.0f) ? (scaled + 0.5f) : (scaled - 0.5f));
+    const float qf = (float)quad;
+    const float x = (theta_rad - (qf * FOC_HALF_PI_HI)) - (qf * FOC_HALF_PI_LO);
+    const float x2 = x * x;
+
+    const float s = x * (1.0f + (x2 * (-0.1666666716f + (x2 * (0.00833333377f +
+                                        (x2 * (-0.000198412701f + (x2 * 2.75573192e-6f))))))));
+    const float c = 1.0f + (x2 * (-0.5f + (x2 * (0.0416666679f +
+                                   (x2 * (-0.00138888892f + (x2 * 2.48015876e-5f)))))));
+
+    FocSinCos_t sc;
+    switch ((uint32_t)quad & 3U)
+    {
+    case 0U:
+        sc.sin_val = s;
+        sc.cos_val = c;
+        break;
+    case 1U:
+        sc.sin_val = c;
+        sc.cos_val = -s;
+        break;
+    case 2U:
+        sc.sin_val = -s;
+        sc.cos_val = -c;
+        break;
+    default:
+        sc.sin_val = -c;
+        sc.cos_val = s;
+        break;
+    }
     return sc;
 }
 
