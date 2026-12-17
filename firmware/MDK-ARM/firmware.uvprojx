@@ -338,9 +338,9 @@
             <v6Rtti>0</v6Rtti>
             <VariousControls>
               <MiscControls></MiscControls>
-              <Define>USE_HAL_DRIVER,STM32G431xx</Define>
+              <Define>USE_HAL_DRIVER,STM32G431xx,SERVO_CAN_ENABLED=1</Define>
               <Undefine></Undefine>
-              <IncludePath>../Core/Inc;../Drivers/STM32G4xx_HAL_Driver/Inc;../Drivers/STM32G4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32G4xx/Include;../Drivers/CMSIS/Include;../servo;../bsp;../foc</IncludePath>
+              <IncludePath>../Core/Inc;../Drivers/STM32G4xx_HAL_Driver/Inc;../Drivers/STM32G4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32G4xx/Include;../Drivers/CMSIS/Include;../servo;../bsp;../foc;..\..\common\can_proto</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -954,6 +954,11 @@
               <FilePath>../Drivers/STM32G4xx_HAL_Driver/Src/stm32g4xx_hal_flash_ramfunc.c</FilePath>
             </File>
             <File>
+              <FileName>stm32g4xx_hal_fdcan.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Drivers/STM32G4xx_HAL_Driver/Src/stm32g4xx_hal_fdcan.c</FilePath>
+            </File>
+            <File>
               <FileName>stm32g4xx_hal_gpio.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Drivers/STM32G4xx_HAL_Driver/Src/stm32g4xx_hal_gpio.c</FilePath>
@@ -1513,6 +1518,11 @@
               <FilePath>..\servo\servo_app.c</FilePath>
             </File>
             <File>
+              <FileName>servo_can.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\servo\servo_can.c</FilePath>
+            </File>
+            <File>
               <FileName>servo_fault.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\servo\servo_fault.c</FilePath>
@@ -1540,8 +1550,23 @@
           </Files>
         </Group>
         <Group>
+          <GroupName>common/can_proto</GroupName>
+          <Files>
+            <File>
+              <FileName>motion_can_proto.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\common\can_proto\motion_can_proto.c</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
           <GroupName>bsp</GroupName>
           <Files>
+            <File>
+              <FileName>bsp_can.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\bsp\bsp_can.c</FilePath>
+            </File>
             <File>
               <FileName>bsp_power.c</FileName>
               <FileType>1</FileType>
@@ -1591,6 +1616,11 @@
               <FileName>foc_speed_pi.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\foc\foc_speed_pi.c</FilePath>
+            </File>
+            <File>
+              <FileName>foc_pos.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\foc\foc_pos.c</FilePath>
             </File>
           </Files>
         </Group>

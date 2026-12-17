@@ -22,6 +22,8 @@
 #endif
 
 static FocEncoder_t s_enc;
+static volatile bool s_pos_continuity_lost; /* 长断档永久作废本次上电的位置基准 */
+static volatile bool s_speed_valid;         /* 同步基准后至少完成一次有效测速 */
 static volatile uint8_t s_enc_init_ok = 0U;
 static volatile uint8_t s_enc_ready = 0U;
 static volatile uint8_t s_zero_valid = 0U;
@@ -88,6 +90,8 @@ static void enc_reset_freeze_window(void)
 bool Servo_Enc_Init(void)
 {
     memset(&s_enc, 0, sizeof(s_enc));
+    s_pos_continuity_lost = false;
+    s_speed_valid = false;
     s_enc_init_ok = 0U;
     s_enc_ready = 0U;
     s_abz_cnt = 0U;
@@ -195,6 +199,7 @@ bool Servo_Enc_ColdStartSeed(void)
     /* 先在 BASEPRI 临界区内撤销就绪屏障，防止 20 kHz ISR 读取半初始化 s_enc */
     uint32_t basepri = BSP_Power_EnterCritical();
     s_enc_ready = 0U;
+    s_speed_valid = false;
     BSP_Power_MemoryBarrier();
     BSP_Power_ExitCritical(basepri);
 
@@ -402,9 +407,25 @@ void Servo_Enc_SyncSpeedBaseline(void)
 {
     if (s_enc_ready != 0U)
     {
+        s_speed_valid = false;
         FOC_Encoder_ResetSpeedState(&s_enc);
         enc_reset_dir_state();
     }
+}
+
+int64_t Servo_Enc_GetTotalCounts(void)
+{
+    return s_enc.total_counts;
+}
+
+bool Servo_Enc_IsSpeedValid(void)
+{
+    return s_speed_valid && ((Servo_Fault_GetMask() & SERVO_FAULT_HARD_MASK) == 0U);
+}
+
+bool Servo_Enc_IsContinuityLost(void)
+{
+    return s_pos_continuity_lost;
 }
 
 SERVO_ENC_SLOW_FUNC void Servo_Enc_ResyncAfterIdleGap(void)
@@ -413,7 +434,10 @@ SERVO_ENC_SLOW_FUNC void Servo_Enc_ResyncAfterIdleGap(void)
     {
         const uint16_t raw_cnt = BSP_Encoder_ReadAbzCnt();
         s_abz_cnt = raw_cnt;
-        FOC_Encoder_Reset(&s_enc, raw_cnt);
+        s_pos_continuity_lost = true;
+        /* 仅补模计数差以恢复正确电角度，不把原始 16 位数当作多圈绝对位置。 */
+        (void)FOC_Encoder_UpdateAngle(&s_enc, raw_cnt);
+        Servo_Enc_SyncSpeedBaseline();
         s_overspeed_ticks = 0U;
         enc_reset_dir_state();
         enc_reset_freeze_window();
@@ -485,7 +509,8 @@ SERVO_ENC_FLASH_FUNC bool Servo_Enc_Step1kHzMt(uint32_t win_ticks,
         return true;
     }
 
-    if (!FOC_Encoder_UpdateSpeedMt(&s_enc, BOARD_PWM_TS_S))
+    s_speed_valid = FOC_Encoder_UpdateSpeedMt(&s_enc, BOARD_PWM_TS_S);
+    if (!s_speed_valid)
     {
         s_overspeed_ticks = 0U;
         s_dir_valid = false;
@@ -631,6 +656,7 @@ int8_t Servo_Enc_GetRegenDirection(void)
 
 void Servo_Enc_MarkDirectionDirty(void)
 {
+    s_speed_valid = false;
     s_dir_valid = false;
     s_dir_win_dirty = true;
 }
@@ -690,6 +716,8 @@ void Servo_Enc_GetTelemetry(ServoEncTelemetry_t *out)
 
     uint32_t basepri = BSP_Power_EnterCritical();
     out->init_ok = s_enc_init_ok;
+    out->total_counts = s_enc.total_counts;
+    out->pos_continuity_lost = s_pos_continuity_lost;
     out->ready = s_enc_ready;
     out->zero_valid = s_zero_valid;
     out->abz_cnt = s_abz_cnt;

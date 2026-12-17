@@ -27,6 +27,7 @@ static void test_fault_table_and_severity(void)
         MOTION_CAN_FAULT_CAN_WDG_TIMEOUT,
         MOTION_CAN_FAULT_ESTOP_BROADCAST,
         MOTION_CAN_FAULT_CAN_BUS_OFF,
+        MOTION_CAN_FAULT_OVERSPEED,
         MOTION_CAN_FAULT_INTERNAL
     };
 
@@ -36,9 +37,81 @@ static void test_fault_table_and_severity(void)
         ASSERT_TRUE(MotionCan_GetFaultSeverity(fatal_codes[i]) == MOTION_CAN_SEV_FATAL_LATCH);
     }
 
-    ASSERT_TRUE(!MotionCan_IsValidFaultCode(0x0FU));
+    ASSERT_TRUE(MOTION_CAN_FAULT_OVERSPEED == 0x0FU);
+    ASSERT_TRUE(!MotionCan_IsValidFaultCode(0x10U));
     ASSERT_TRUE(!MotionCan_IsValidFaultCode(0x80U));
     ASSERT_TRUE(MotionCan_GetFaultSeverity((MotionCan_FaultCode_t)0x55U) == MOTION_CAN_SEV_FATAL_LATCH);
+}
+
+static void test_position_wire_format_and_guards(void)
+{
+    ASSERT_TRUE(MOTION_CAN_ID_RPDO2_POS_FOC == 0x401U);
+    const uint8_t expected[8] = {0xFFU, 0x10U, 0xC0U, 0xBDU, 0xF0U, 0xFFU, 0xD0U, 0x51U};
+    MotionCan_PosCmdFrame_t cmd = {.seq = 255U, .target_pos_mrad = -1000000, .max_vel_crad_s = 20944U};
+    MotionCan_PosCmdFrame_t out = {0};
+    uint8_t buf[8] = {0};
+    uint8_t dlc = 0U;
+    ASSERT_TRUE(MotionCan_EncodePosCmd(&cmd, buf, &dlc) == MOTION_CAN_OK);
+    ASSERT_TRUE((dlc == 8U) && (memcmp(buf, expected, 8U) == 0));
+    ASSERT_TRUE(MotionCan_DecodePosCmd(buf, dlc, &out) == MOTION_CAN_OK);
+    ASSERT_TRUE((out.seq == 255U) && (out.target_pos_mrad == -1000000) && (out.max_vel_crad_s == 20944U));
+    ASSERT_TRUE(MotionCan_EncodePosCmd(NULL, buf, &dlc) == MOTION_CAN_ERR_NULL_PTR);
+    ASSERT_TRUE(MotionCan_DecodePosCmd(buf, dlc, NULL) == MOTION_CAN_ERR_NULL_PTR);
+    for (uint8_t n = 0U; n <= 9U; n++)
+    {
+        if (n != 8U)
+        {
+            ASSERT_TRUE(MotionCan_DecodePosCmd(buf, n, &out) == MOTION_CAN_ERR_INVALID_DLC);
+        }
+    }
+    buf[0] = 0U;
+    for (uint32_t flags = 0U; flags < 256U; flags++)
+    {
+        if (flags != 0x10U)
+        {
+            buf[1] = (uint8_t)flags;
+            ASSERT_TRUE(MotionCan_DecodePosCmd(buf, 8U, &out) == MOTION_CAN_ERR_OUT_OF_RANGE);
+            ASSERT_TRUE(out.seq == 255U);
+        }
+    }
+    buf[1] = 0x10U;
+    buf[2]--; /* -1000001 mrad */
+    ASSERT_TRUE(MotionCan_DecodePosCmd(buf, 8U, &out) == MOTION_CAN_ERR_OUT_OF_RANGE);
+    cmd.target_pos_mrad = -1000001;
+    ASSERT_TRUE(MotionCan_EncodePosCmd(&cmd, buf, &dlc) == MOTION_CAN_ERR_OUT_OF_RANGE);
+    cmd.target_pos_mrad = 1000001;
+    ASSERT_TRUE(MotionCan_EncodePosCmd(&cmd, buf, &dlc) == MOTION_CAN_ERR_OUT_OF_RANGE);
+    cmd.target_pos_mrad = 1000000;
+    cmd.seq = 0U;
+    cmd.max_vel_crad_s = 0U;
+    ASSERT_TRUE(MotionCan_EncodePosCmd(&cmd, buf, &dlc) == MOTION_CAN_OK);
+    ASSERT_TRUE(MotionCan_DecodePosCmd(buf, dlc, &out) == MOTION_CAN_OK);
+    ASSERT_TRUE((out.target_pos_mrad == 1000000) && (out.seq == 0U) && (out.max_vel_crad_s == 0U));
+    buf[2]++;
+    ASSERT_TRUE(MotionCan_DecodePosCmd(buf, dlc, &out) == MOTION_CAN_ERR_OUT_OF_RANGE);
+    buf[2]--;
+    for (uint32_t speed = 0U; speed <= UINT16_MAX; speed++)
+    {
+        const bool valid = (speed == 0U) || ((speed >= 10U) && (speed <= 20944U));
+        const MotionCan_Status_t status = valid ? MOTION_CAN_OK : MOTION_CAN_ERR_OUT_OF_RANGE;
+        cmd.max_vel_crad_s = (uint16_t)speed;
+        buf[6] = (uint8_t)speed;
+        buf[7] = (uint8_t)(speed >> 8U);
+        ASSERT_TRUE(MotionCan_DecodePosCmd(buf, dlc, &out) == status);
+        ASSERT_TRUE(MotionCan_EncodePosCmd(&cmd, buf, &dlc) == status);
+    }
+}
+
+static void test_feedback_saturation_before_narrowing(void)
+{
+    ASSERT_TRUE(MotionCan_SaturateI16(32768.0f) == INT16_MAX);
+    ASSERT_TRUE(MotionCan_SaturateI16(-32769.0f) == INT16_MIN);
+    ASSERT_TRUE(MotionCan_SaturateI16((float)INT64_MAX) == INT16_MAX);
+    ASSERT_TRUE(MotionCan_SaturateI16((float)INT64_MIN) == INT16_MIN);
+    ASSERT_TRUE(MotionCan_SaturateI16(-1.6f) == -2);
+    ASSERT_TRUE(MotionCan_SaturateI16(1.6f) == 2);
+    ASSERT_TRUE(MotionCan_SaturateI16(NAN) == 0);
+    ASSERT_TRUE(MotionCan_SaturateI16(INFINITY) == INT16_MAX);
 }
 
 static void test_mit_bounds_and_bit_layout(void)
@@ -550,6 +623,8 @@ static void test_fault_latch_forbids_auto_recovery_and_preserves_first_fault(voi
 int main(void)
 {
     RUN_TEST(test_fault_table_and_severity);
+    RUN_TEST(test_position_wire_format_and_guards);
+    RUN_TEST(test_feedback_saturation_before_narrowing);
     RUN_TEST(test_mit_bounds_and_bit_layout);
     RUN_TEST(test_mit_quantization_precision_and_out_of_range);
     RUN_TEST(test_estop_emcy_and_heartbeat_codec);

@@ -15,6 +15,23 @@
 #define SERVO_FAULT_ENC_ERR (1UL << 7)   /* 编码器冷启动种子失败、单拍跳变或高转矩零速冻结 */
 #define SERVO_FAULT_OVERSPEED (1UL << 8) /* 转速连续超限（M4.2: 1500 rpm, M4.3: 3000 rpm） */
 
+#define SERVO_FAULT_CAN_WDG (1UL << 9)             /* 联机会话失联 */
+#define SERVO_FAULT_ESTOP (1UL << 10)              /* 急停广播 */
+#define SERVO_FAULT_CAN_BUS_OFF (1UL << 11)        /* 总线离线 */
+#define SERVO_FAULT_QUICK_STOP_TIMEOUT (1UL << 12) /* 快停未按期停稳 */
+#define SERVO_FAULT_HARD_MASK (SERVO_FAULT_OCP_HW | SERVO_FAULT_ADC_ERR | SERVO_FAULT_CALIB_FAIL | \
+                               SERVO_FAULT_INIT_FAIL | SERVO_FAULT_ENC_ERR)
+
+/* 只放行已定义复位条件的故障，快停超时等内部故障仍需人工排查。 */
+#define SERVO_FAULT_RESETTABLE_MASK (SERVO_FAULT_OVP | SERVO_FAULT_UVP | SERVO_FAULT_OCP_SW | \
+                                     SERVO_FAULT_OVERSPEED | SERVO_FAULT_CAN_WDG | SERVO_FAULT_ESTOP | \
+                                     SERVO_FAULT_CAN_BUS_OFF)
+
+/* 每次锁存都更新代次，同一故障位重复触发也作废旧复位请求。 */
+uint32_t Servo_Fault_GetGeneration(void);
+/* 调用者须已持有 PRIMASK，保持至封波 IDLE 状态与镜像一并提交。 */
+bool Servo_Fault_TryClearLocked(uint32_t expected_mask, uint32_t expected_generation);
+
 void Servo_Fault_Init(void);
 
 void Servo_Fault_Latch(uint32_t fault_bit);

@@ -1,6 +1,9 @@
 #include "test_mini.h"
 #include "mock_bsp.h"
 #include "board_cfg.h"
+#include "bsp_can.h"
+#include "motion_can_proto.h"
+#include "servo_can.h"
 #include "servo_app.h"
 #include "servo_enc.h"
 #include "servo_fault.h"
@@ -306,7 +309,9 @@ static void test_app_refuses_enable_during_scope_export(void)
     ASSERT_TRUE(Servo_Scope_StartExport());
     ASSERT_TRUE(Servo_Scope_GetState() == SCOPE_EXPORTING);
 
-    /* 导出途中置位 pwm_enable_cmd 必须拒绝开波 */
+    /* 导出途中拒绝远程模式切换与本地开波。 */
+    ASSERT_TRUE(!Servo_App_SetMode(SERVO_MODE_POSITION));
+    ASSERT_TRUE(!Servo_App_EnablePosition());
     g_servo.pwm_enable_cmd = 1U;
     Servo_App_Poll();
     ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE);
@@ -743,6 +748,7 @@ static void test_app_fra_sweep_lifecycle_and_safe_export_gate(void)
     Servo_App_Poll();
     ASSERT_TRUE(g_servo.fra_cmd == 0U);
 
+    ASSERT_TRUE(!Servo_App_SetMode(SERVO_MODE_POSITION) && !Servo_App_EnablePosition());
     /* 驱动 20 kHz 快环直至全部 14 频点扫频完成（精确 16791 拍），同时核查完成当拍 vd_req 立即归零 */
     uint32_t guard = 0U;
     bool saw_done_tick_zero = false;
@@ -792,6 +798,7 @@ static void test_app_fra_sweep_lifecycle_and_safe_export_gate(void)
 
     g_servo.fra_cmd = 2U;
     Servo_App_Poll(); /* 发 FRA 表头，进入 s_fra_exporting */
+    ASSERT_TRUE(!Servo_App_SetMode(SERVO_MODE_POSITION) && !Servo_App_EnablePosition());
     g_servo.scope_cmd = 2U;
     Servo_App_Poll(); /* 反向互斥应拒绝录波导出 */
     ASSERT_TRUE(g_servo.scope_export_ok == 0U);
@@ -1707,6 +1714,7 @@ static void test_app_zero_cal_two_sided_success_enables_curr_rot(void)
     ASSERT_TRUE(g_servo.accepted_drive_mode == (uint8_t)SERVO_MODE_STATIC_VEC);
     ASSERT_FLOAT_NEAR(g_servo.static_theta_cmd, -BOARD_ZCAL_SIDE_RAD, 1e-6f);
 
+    ASSERT_TRUE(!Servo_App_SetMode(SERVO_MODE_POSITION) && !Servo_App_EnablePosition());
     ASSERT_TRUE(run_zero_cal(abz_tab, 6000U) == (uint8_t)ZCAL_ST_DONE);
     ASSERT_TRUE(g_servo.zero_cal_err == (uint8_t)ZCAL_ERR_NONE);
     ASSERT_TRUE(g_servo.zero_cal_travel_neg == 83);
@@ -3886,8 +3894,829 @@ static void test_scope_moe_drop_inside_decimated_window(void)
     ASSERT_TRUE(done);
 }
 
+/* 主循环只传已解码目标。独立推进快环与毫秒时基，避免读 tick 时暗中补样。 */
+static bool position_start(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_raw = 1600U;
+    Servo_App_Init();
+    const bool ok = Servo_App_SetMode(SERVO_MODE_POSITION) && Servo_App_EnablePosition();
+    g_mock_bsp.auto_adc_on_tick = false;
+    return ok && g_mock_bsp.moe_enabled && g_servo.can_session_active;
+}
+
+static void position_ms(uint32_t ms, uint16_t delta)
+{
+    for (uint32_t k = 0U; k < ms; k++)
+    {
+        for (uint32_t tick = 0U; tick < 20U; tick++)
+        {
+            speed_test_tick(delta);
+        }
+        MockBsp_AdvanceMs(1U);
+        Servo_App_Poll();
+    }
+}
+
+static void test_position_anchor_sequence_and_reentry(void)
+{
+    ASSERT_TRUE(position_start());
+    position_ms(2U, 0U);
+    ASSERT_TRUE(!g_servo.has_valid_seq && (g_servo.pos_ref_counts == 100));
+    ASSERT_FLOAT_NEAR(g_servo.speed_ramp_rpm, 0.0f, 0.0f);
+    ASSERT_TRUE(Servo_App_SetPositionTarget(255U, 5000, 0.0f));
+    ASSERT_TRUE(!Servo_App_SetPositionTarget(255U, -5000, 0.0f));
+    ASSERT_TRUE(!Servo_App_SetPositionTarget(127U, -5000, 0.0f));
+    ASSERT_TRUE(Servo_App_SetPositionTarget(0U, 5000, 0.0f));
+    position_ms(12U, 0U);
+    ASSERT_TRUE(g_servo.has_valid_seq && (g_servo.pos_ref_counts > 100));
+    ASSERT_TRUE((g_servo.speed_ramp_rpm > 0.0f) && (g_servo.iq_ref_applied > 0.0f));
+    Servo_App_Disable();
+    ASSERT_TRUE(!g_servo.can_session_active && !g_servo.has_valid_seq && !g_mock_bsp.moe_enabled);
+    ASSERT_TRUE(!Servo_App_SetPositionTarget(1U, 2000, 0.0f));
+    position_ms(10U, 1U);
+    position_ms(310U, 0U);
+    ASSERT_TRUE(!Servo_Fault_HasAny());
+    g_mock_bsp.auto_adc_on_tick = true;
+    ASSERT_TRUE(Servo_App_EnablePosition());
+    g_mock_bsp.auto_adc_on_tick = false;
+    position_ms(3U, 0U);
+    ASSERT_TRUE(!g_servo.has_valid_seq && (g_servo.pos_ref_counts == 300));
+    ASSERT_FLOAT_NEAR(g_servo.speed_ramp_rpm, 0.0f, 0.0f);
+    ASSERT_TRUE(Servo_App_SetPositionTarget(0U, -5000, 0.0f));
+    Servo_App_OnBreakIrq();
+    ASSERT_TRUE(!g_servo.has_valid_seq && !g_servo.can_session_active);
+}
+
+static void test_position_watchdogs_and_stop_deadline(void)
+{
+    ASSERT_TRUE(position_start());
+    position_ms(50U, 0U);
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+    position_ms(1U, 0U);
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_QUICK_STOP) && g_mock_bsp.moe_enabled);
+    position_ms(50U, 0U);
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_QUICK_STOP);
+    position_ms(1U, 0U);
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_IDLE) && !g_mock_bsp.moe_enabled && g_servo.can_session_active);
+    position_ms(198U, 0U);
+    ASSERT_TRUE(!Servo_Fault_HasAny());
+    position_ms(1U, 0U);
+    ASSERT_TRUE((g_servo.first_fault == SERVO_FAULT_CAN_WDG) && !g_servo.can_session_active);
+    Servo_App_OnBusRx();
+    ASSERT_TRUE(!Servo_App_EnablePosition() && !g_mock_bsp.moe_enabled);
+
+    ASSERT_TRUE(position_start());
+    position_ms(40U, 0U);
+    ASSERT_TRUE(Servo_App_SetPositionTarget(42U, 100, 0.0f));
+    position_ms(50U, 0U);
+    ASSERT_TRUE(!Servo_App_SetPositionTarget(42U, 200, 0.0f));
+    position_ms(1U, 0U);
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_QUICK_STOP) && !g_servo.has_valid_seq);
+    for (uint32_t beat = 0U; beat < 6U; beat++)
+    {
+        Servo_App_OnBusRx();
+        position_ms(100U, 0U);
+    }
+    ASSERT_TRUE(g_servo.can_session_active && (g_servo.state == SERVO_STATE_IDLE));
+    Servo_App_Disable();
+    position_ms(301U, 0U);
+    ASSERT_TRUE(!Servo_Fault_HasAny() && !g_servo.can_session_active);
+
+    ASSERT_TRUE(position_start());
+    position_ms(51U, 1U);
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_QUICK_STOP);
+    for (uint32_t beat = 0U; beat < 5U; beat++)
+    {
+        Servo_App_OnBusRx();
+        position_ms(100U, 1U);
+    }
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_QUICK_STOP) && g_mock_bsp.moe_enabled);
+    position_ms(1U, 1U);
+    ASSERT_TRUE((g_servo.first_fault == SERVO_FAULT_QUICK_STOP_TIMEOUT) && !g_mock_bsp.moe_enabled);
+    /* 内部超时未列入可验证复位表，不能仅凭当前静止自动获得复位权限。 */
+    position_ms(60U, 0U);
+    ASSERT_TRUE(!Servo_App_ResetFault(false, false));
+}
+
+static void test_position_coast_and_reset(void)
+{
+    ASSERT_TRUE(position_start());
+    ASSERT_TRUE(Servo_App_SetPositionTarget(1U, 50000, 0.0f));
+    position_ms(15U, 16U);
+    ASSERT_TRUE((g_servo.first_fault == SERVO_FAULT_OVERSPEED) && !g_mock_bsp.moe_enabled);
+    ASSERT_TRUE(!g_servo.has_valid_seq && !g_servo.can_session_active);
+    position_ms(210U, 16U);
+    ASSERT_TRUE(g_servo.enc_total_counts == 72100);
+    ASSERT_TRUE(!Servo_App_ResetFault(false, false));
+    position_ms(60U, 0U);
+    ASSERT_TRUE(g_servo.feedback_fresh && (fabsf(g_servo.enc_speed_rpm) < 20.0f));
+    ASSERT_TRUE(!Servo_App_ResetFault(true, false) && !Servo_App_ResetFault(false, true));
+    MockBsp_SetPhaseCurrentRaw(2048U, 2048U, 2072U);
+    speed_test_tick(0U);
+    ASSERT_TRUE(!Servo_App_ResetFault(false, false));
+    MockBsp_SetPhaseCurrentRaw(2048U, 2048U, 2048U);
+    position_ms(1U, 0U);
+    g_mock_bsp.break_checked_under_primask = false;
+    ASSERT_TRUE(Servo_App_ResetFault(false, false));
+    ASSERT_TRUE(g_mock_bsp.break_checked_under_primask && (g_mock_bsp.primask_depth == 0U));
+    position_ms(1U, 0U);
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_IDLE) && !g_mock_bsp.moe_enabled && !g_mock_bsp.fault_led);
+    ASSERT_TRUE(!Servo_Fault_HasAny() && (g_servo.first_fault == 0U) && !g_servo.has_valid_seq);
+    g_mock_bsp.auto_adc_on_tick = true;
+    ASSERT_TRUE(Servo_App_EnablePosition());
+    g_mock_bsp.auto_adc_on_tick = false;
+    position_ms(2U, 0U);
+    ASSERT_TRUE((g_servo.pos_ref_counts == 72100) && !g_servo.has_valid_seq);
+}
+
+static void test_position_idle_gap_and_fault_gap(void)
+{
+    for (uint32_t fault = 0U; fault <= 1U; fault++)
+    {
+        ASSERT_TRUE(position_start());
+        position_ms(3U, 0U);
+        if (fault != 0U)
+        {
+            Servo_App_LatchFault(SERVO_FAULT_ESTOP);
+        }
+        else
+        {
+            Servo_App_Disable();
+        }
+        position_ms(210U, 16U);
+        g_mock_bsp.enc_cycles += 10U * BOARD_PWM_PERIOD_CYCLES;
+        position_ms(10U, 0U);
+        ASSERT_TRUE(g_servo.pos_continuity_lost && (g_servo.enc_total_counts == 67300));
+        ASSERT_TRUE(!Servo_App_ResetFault(false, false));
+        ASSERT_TRUE(!Servo_App_EnablePosition() && !g_mock_bsp.moe_enabled);
+    }
+}
+
+static void test_position_reset_hysteresis_and_races(void)
+{
+    ASSERT_TRUE(position_start());
+    MockBsp_SetVbusVolts(17.0f);
+    position_ms(6U, 0U);
+    ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_UVP);
+    MockBsp_SetVbusVolts(18.5f);
+    position_ms(7U, 0U);
+    ASSERT_TRUE(!Servo_App_ResetFault(false, false));
+    MockBsp_SetVbusVolts(24.0f);
+    position_ms(4U, 0U);
+    ASSERT_TRUE(!Servo_App_ResetFault(false, false));
+    position_ms(1U, 0U);
+    g_mock_bsp.hw_break_pending = true;
+    ASSERT_TRUE(!Servo_App_ResetFault(false, false));
+    g_mock_bsp.hw_break_pending = false;
+    g_mock_bsp.inject_fault_before_primask = SERVO_FAULT_UVP;
+    ASSERT_TRUE(!Servo_App_ResetFault(false, false));
+    ASSERT_TRUE(g_mock_bsp.inject_fault_before_primask == 0U);
+    position_ms(6U, 0U);
+    g_mock_bsp.inject_fault_before_primask = SERVO_FAULT_ESTOP;
+    ASSERT_TRUE(!Servo_App_ResetFault(false, false));
+    ASSERT_TRUE(Servo_Fault_GetMask() == (SERVO_FAULT_UVP | SERVO_FAULT_ESTOP));
+    position_ms(6U, 0U);
+    g_mock_bsp.inject_break_before_fault_critical = true;
+    ASSERT_TRUE(!Servo_App_ResetFault(false, false));
+    ASSERT_TRUE((Servo_Fault_GetMask() & SERVO_FAULT_OCP_HW) && (Servo_Fault_GetFirst() == SERVO_FAULT_UVP));
+    position_ms(6U, 0U);
+    ASSERT_TRUE(!Servo_App_ResetFault(false, false));
+
+    ASSERT_TRUE(position_start());
+    Servo_App_LatchFault(SERVO_FAULT_CAN_BUS_OFF);
+    position_ms(7U, 0U);
+    g_mock_bsp.enc_cycles += BOARD_IRQ_MAX_GAP_CYCLES;
+    ASSERT_TRUE(!Servo_App_ResetFault(false, false));
+    ASSERT_TRUE(position_start());
+    Servo_App_LatchFault(SERVO_FAULT_ESTOP);
+    position_ms(7U, 0U);
+    g_mock_bsp.inject_break_on_exit_fault_critical = true;
+    (void)Servo_App_ResetFault(false, false);
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_FAULT) && !g_mock_bsp.moe_enabled);
+    ASSERT_TRUE(Servo_Fault_GetFirst() == SERVO_FAULT_OCP_HW);
+}
+
+static void test_position_debug_mutex_and_regen(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.enc_spi_raw = 1600U;
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+    ASSERT_TRUE(Servo_Enc_SetZeroValid(false, 0));
+    ASSERT_TRUE(!Servo_App_SetMode(SERVO_MODE_POSITION));
+    ASSERT_TRUE(Servo_Enc_SetZeroValid(true, 100));
+    ASSERT_TRUE(Servo_App_SetMode(SERVO_MODE_POSITION));
+    g_servo.pwm_enable_cmd = 1U;
+    ASSERT_TRUE(!Servo_App_EnablePosition());
+    Servo_App_Poll();
+    ASSERT_TRUE(!g_mock_bsp.moe_enabled && !g_servo.pwm_enable_cmd);
+    g_servo.zero_cal_cmd = 1U;
+    ASSERT_TRUE(!Servo_App_EnablePosition());
+    g_servo.zero_cal_cmd = 0U;
+    g_servo.fra_cmd = 1U;
+    ASSERT_TRUE(!Servo_App_EnablePosition());
+    g_servo.fra_cmd = 0U;
+    g_servo.scope_cmd = 2U;
+    ASSERT_TRUE(!Servo_App_EnablePosition());
+    g_servo.scope_cmd = 0U;
+    ASSERT_TRUE(Servo_App_EnablePosition());
+    g_mock_bsp.auto_adc_on_tick = false;
+    ASSERT_TRUE(!Servo_App_SetMode(SERVO_MODE_SPEED));
+    g_servo.drive_mode = SERVO_MODE_CURR_LOCK;
+    g_servo.fra_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE((g_servo.accepted_drive_mode == SERVO_MODE_POSITION) && !g_servo.fra_state);
+    ASSERT_TRUE(Servo_App_SetPositionTarget(1U, 9000, 0.0f));
+    MockBsp_SetVbusVolts(27.5f);
+    position_ms(10U, 0U);
+    ASSERT_TRUE(g_servo.regen_active && (g_servo.pos_ref_counts == 100));
+    MockBsp_SetVbusVolts(25.5f);
+    position_ms(10U, 0U);
+    ASSERT_TRUE(!g_servo.regen_active && (g_servo.pos_ref_counts > 100));
+}
+
+static void test_position_regen_direction_and_speed_cap(void)
+{
+    for (int32_t sign = -1; sign <= 1; sign += 2)
+    {
+        ASSERT_TRUE(position_start());
+        position_ms(8U, (uint16_t)sign);
+        ASSERT_TRUE(g_servo.regen_dir_state == sign);
+        MockBsp_SetVbusVolts(27.4f);
+        ASSERT_TRUE(Servo_App_SetPositionTarget(1U, -sign * 2000, 0.5f));
+        position_ms(12U, (uint16_t)sign);
+        ASSERT_TRUE((g_servo.pos_ref_counts == 100) && (fabsf(g_servo.speed_ramp_rpm) < 4.78f));
+        ASSERT_TRUE(Servo_App_SetPositionTarget(2U, sign * 2000, 0.5f));
+        position_ms(12U, (uint16_t)sign);
+        ASSERT_TRUE(sign * (g_servo.pos_ref_counts - 100) > 0);
+        ASSERT_FLOAT_NEAR(g_servo.iq_ref_applied, 0.0f, 0.0f);
+    }
+}
+
+static void test_position_quick_stop_braking(void)
+{
+    for (int32_t sign = -1; sign <= 1; sign += 2)
+    {
+        ASSERT_TRUE(position_start());
+        position_ms(51U, (uint16_t)(sign * 2));
+        ASSERT_TRUE(g_servo.state == SERVO_STATE_QUICK_STOP);
+        ASSERT_TRUE(!Servo_App_SetPositionTarget(2U, 100, 0.0f));
+        ASSERT_TRUE(!Servo_App_SetMode(SERVO_MODE_SPEED));
+        position_ms(3U, (uint16_t)(sign * 2));
+        ASSERT_TRUE((float)sign * g_servo.iq_ref_applied < 0.0f);
+        const float ramp = g_servo.speed_ramp_rpm;
+        MockBsp_SetVbusVolts(27.4f);
+        position_ms(4U, (uint16_t)(sign * 2));
+        ASSERT_FLOAT_NEAR(g_servo.speed_ramp_rpm, ramp, 0.01f);
+        ASSERT_FLOAT_NEAR(g_servo.iq_ref_applied, 0.0f, 0.0f);
+        /* 自然滑行快于参考斜坡，禁止为追赶旧速而重新驱动。 */
+        position_ms(12U, (uint16_t)sign);
+        ASSERT_FLOAT_NEAR(g_servo.iq_ref_applied, 0.0f, 0.0f);
+        MockBsp_SetVbusVolts(25.0f);
+        position_ms(10U, (uint16_t)sign);
+        ASSERT_TRUE((float)sign * g_servo.iq_ref_applied <= 0.0f);
+        position_ms(70U, 0U);
+        ASSERT_TRUE(g_servo.state == SERVO_STATE_QUICK_STOP);
+        position_ms(1U, (uint16_t)(sign * 2));
+        position_ms(50U, 0U);
+        ASSERT_TRUE(g_servo.state == SERVO_STATE_QUICK_STOP);
+        position_ms(55U, 0U);
+        ASSERT_TRUE((g_servo.state == SERVO_STATE_IDLE) && !g_mock_bsp.moe_enabled);
+    }
+}
+
+static void test_position_unconnected_wrap_and_late_frames(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_raw = 1600U;
+    Servo_App_Init();
+    g_mock_bsp.auto_adc_on_tick = false;
+    position_ms(350U, 0U);
+    ASSERT_TRUE(!Servo_Fault_HasAny() && !g_servo.can_session_active);
+    g_mock_bsp.auto_adc_on_tick = true;
+    ASSERT_TRUE(Servo_App_SetMode(SERVO_MODE_POSITION));
+    MockBsp_SetTickMs(UINT32_MAX - 30U);
+    ASSERT_TRUE(Servo_App_EnablePosition());
+    g_mock_bsp.auto_adc_on_tick = false;
+    position_ms(50U, 0U);
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+    MockBsp_AdvanceMs(1U);
+    ASSERT_TRUE(!Servo_App_SetPositionTarget(1U, 800, 0.0f));
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_QUICK_STOP);
+    position_ms(249U, 0U);
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE);
+    MockBsp_AdvanceMs(1U);
+    Servo_App_OnBusRx();
+    ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_CAN_WDG);
+}
+
+static void test_position_fault_classes_and_freshness(void)
+{
+    static const uint32_t hard[] = {SERVO_FAULT_OCP_HW, SERVO_FAULT_ADC_ERR, SERVO_FAULT_INIT_FAIL,
+                                    SERVO_FAULT_ENC_ERR, SERVO_FAULT_CALIB_FAIL};
+    for (size_t k = 0U; k < sizeof(hard) / sizeof(hard[0]); k++)
+    {
+        ASSERT_TRUE(position_start());
+        Servo_App_LatchFault(SERVO_FAULT_OVP);
+        position_ms(6U, 0U);
+        Servo_App_LatchFault(hard[k]);
+        position_ms(7U, 1U);
+        ASSERT_TRUE(!Servo_App_ResetFault(false, false));
+        ASSERT_TRUE((g_servo.enc_total_counts == 100) && !g_servo.feedback_fresh);
+        ASSERT_TRUE((g_servo.first_fault == SERVO_FAULT_OVP) && (g_servo.fault_mask & hard[k]));
+    }
+    ASSERT_TRUE(position_start());
+    Servo_App_LatchFault(SERVO_FAULT_OCP_SW);
+    MockBsp_SetVbusVolts(31.5f);
+    position_ms(6U, 0U);
+    ASSERT_TRUE(!Servo_App_ResetFault(false, false));
+    MockBsp_SetVbusVolts(24.0f);
+    position_ms(5U, 0U);
+    g_mock_bsp.read_injected_ok = false;
+    speed_test_tick(0U);
+    ASSERT_TRUE(!Servo_App_ResetFault(false, false));
+    g_mock_bsp.read_injected_ok = true;
+    speed_test_tick(0U);
+    ASSERT_TRUE(!Servo_App_ResetFault(false, false)); /* 尚未完成新测速窗 */
+    position_ms(2U, 0U);
+    ASSERT_TRUE(Servo_App_ResetFault(false, false));
+}
+
+static BspCan_Frame_t can_ctrl(uint8_t cmd)
+{
+    return (BspCan_Frame_t){.id = 0x301U, .dlc = 8U, .data = {cmd, 0U}};
+}
+
+static BspCan_Frame_t can_mode(void)
+{
+    BspCan_Frame_t frame = can_ctrl(MOTION_CAN_CTRL_SET_MODE);
+    frame.data[1] = MOTION_CAN_FOC_MODE_POSITION;
+    return frame;
+}
+
+static BspCan_Frame_t can_position(uint8_t seq, int32_t mrad)
+{
+    BspCan_Frame_t frame = {.id = 0x401U};
+    const MotionCan_PosCmdFrame_t cmd = {.seq = seq, .target_pos_mrad = mrad};
+    (void)MotionCan_EncodePosCmd(&cmd, frame.data, &frame.dlc);
+    return frame;
+}
+
+static const BspCan_Frame_t can_safe = {.id = 0U, .dlc = 2U, .data = {2U, 0U}};
+static const BspCan_Frame_t can_estop = {.id = 0U, .dlc = 2U, .data = {1U, 2U}};
+static const BspCan_Frame_t can_heartbeat = {.id = 0x700U, .dlc = 2U, .data = {3U, 1U}};
+
+static bool can_inject_poll(BspCan_Frame_t frame)
+{
+    if (!MockBsp_CanRx(frame))
+    {
+        return false;
+    }
+    Servo_App_Poll();
+    return true;
+}
+
+static bool can_fixture(bool enable)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_raw = 1600U;
+    Servo_App_Init();
+    const bool ok = can_inject_poll(can_mode()) && (g_servo.drive_mode == SERVO_MODE_POSITION) &&
+                    (!enable || can_inject_poll(can_ctrl(MOTION_CAN_CTRL_ENABLE)));
+    g_mock_bsp.auto_adc_on_tick = false;
+    return ok && (g_mock_bsp.moe_enabled == enable) && (g_servo.can_session_active == enable);
+}
+
+static void test_can_startup_and_disconnected_idle(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.can_init_ok = false;
+    Servo_App_Init();
+    ASSERT_TRUE(g_mock_bsp.can_init_count == 1U);
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_FAULT) && (g_servo.first_fault == SERVO_FAULT_INIT_FAIL));
+    ASSERT_TRUE(!MockBsp_CanRx(can_ctrl(MOTION_CAN_CTRL_ENABLE)));
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(!g_mock_bsp.moe_ever_enabled && !Servo_App_ResetFault(false, false));
+    ASSERT_TRUE((g_mock_bsp.can_emcy_count == 0U) && (g_mock_bsp.can_init_count == 1U));
+
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+    g_mock_bsp.auto_adc_on_tick = false;
+    ASSERT_TRUE((g_mock_bsp.can_init_count == 1U) && (g_servo.state == SERVO_STATE_IDLE));
+    g_mock_bsp.can_tx_busy = true; /* 无其他节点应答，发送邮箱持续忙 */
+    position_ms(602U, 0U);
+    ASSERT_TRUE(!g_servo.can_session_active && !Servo_Fault_HasAny() && !g_mock_bsp.moe_ever_enabled);
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_IDLE) && (g_mock_bsp.can_feedback_count == 0U));
+    g_mock_bsp.can_tx_busy = false;
+    ASSERT_TRUE(can_inject_poll(can_heartbeat));
+    ASSERT_TRUE((g_mock_bsp.can_count == 0U) && (g_mock_bsp.can_feedback_count == 1U));
+    ASSERT_TRUE(!g_servo.can_session_active && (g_mock_bsp.can_feedback.id == MOTION_CAN_ID_TPDO1_FOC));
+}
+
+static void test_can_management_and_state_mapping(void)
+{
+    ASSERT_TRUE(can_fixture(false));
+    ASSERT_TRUE(Servo_Can_GetState() == MOTION_CAN_STATE_IDLE);
+    g_servo.state = SERVO_STATE_CALIBRATING;
+    ASSERT_TRUE(Servo_Can_GetState() == MOTION_CAN_STATE_INIT);
+    g_servo.state = SERVO_STATE_INIT;
+    ASSERT_TRUE(Servo_Can_GetState() == MOTION_CAN_STATE_INIT);
+    g_servo.state = SERVO_STATE_IDLE;
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_servo.zero_cal_cmd = 1U;
+    MockBsp_AdvanceMs(1U);
+    Servo_App_Poll();
+    ASSERT_TRUE(Servo_Can_GetState() == MOTION_CAN_STATE_HOMING);
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_ENABLE)));
+    ASSERT_TRUE(!g_servo.can_session_active);
+
+    ASSERT_TRUE(can_fixture(true));
+    ASSERT_TRUE(Servo_Can_GetState() == MOTION_CAN_STATE_OP_ENABLED);
+    position_ms(3U, 0U);
+    ASSERT_TRUE(can_inject_poll(can_position(44U, 5000)) && g_servo.has_valid_seq);
+    BspCan_Frame_t change = can_mode();
+    change.data[1] = SERVO_MODE_SPEED;
+    ASSERT_TRUE(can_inject_poll(change));
+    ASSERT_TRUE(g_servo.accepted_drive_mode == SERVO_MODE_POSITION);
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_QUICK_STOP)));
+    ASSERT_TRUE((Servo_Can_GetState() == MOTION_CAN_STATE_QUICK_STOP) && !g_servo.has_valid_seq);
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_ENABLE)));
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_QUICK_STOP);
+    position_ms(51U, 0U);
+    ASSERT_TRUE((Servo_Can_GetState() == MOTION_CAN_STATE_IDLE) && g_servo.can_session_active);
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_DISABLE)) && !g_servo.can_session_active);
+    g_mock_bsp.auto_adc_on_tick = true;
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_ENABLE)) && g_mock_bsp.moe_enabled);
+    ASSERT_TRUE(!g_servo.has_valid_seq);
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_DISABLE)) && !g_mock_bsp.moe_enabled);
+    ASSERT_TRUE(!g_servo.can_session_active);
+}
+
+static void can_queue_enable_and_position(void)
+{
+    ASSERT_TRUE(MockBsp_CanRx(can_ctrl(MOTION_CAN_CTRL_ENABLE)));
+    ASSERT_TRUE(MockBsp_CanRx(can_position(7U, 5000)));
+}
+
+static void test_can_position_backlog_before_enable(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_raw = 1600U;
+    Servo_App_Init();
+    ASSERT_TRUE(!Servo_Enc_IsReady());
+    /* 选模式帧出队后积压使能与旧目标，模拟 15 ms 种子窗口，首个新目标顺序戳回绕至 0。 */
+    g_mock_bsp.can_order = UINT32_MAX - 3U;
+    g_mock_bsp.can_pop_hook = can_queue_enable_and_position;
+    ASSERT_TRUE(can_inject_poll(can_mode()));
+    g_mock_bsp.auto_adc_on_tick = false;
+    ASSERT_TRUE(Servo_Enc_IsReady() && g_mock_bsp.moe_enabled && (g_mock_bsp.can_count == 0U));
+    position_ms(12U, 0U);
+    ASSERT_TRUE(!g_servo.has_valid_seq && (g_servo.pos_ref_counts == 100));
+    ASSERT_FLOAT_NEAR(g_servo.speed_ramp_rpm, 0.0f, 0.0f);
+    ASSERT_TRUE(can_inject_poll(can_position(7U, 5000)) && g_servo.has_valid_seq);
+    position_ms(12U, 0U);
+    ASSERT_TRUE((g_servo.pos_ref_counts > 100) && (g_servo.speed_ramp_rpm > 0.0f));
+
+    /* 同批管理帧必须照常受理。 */
+    ASSERT_TRUE(can_fixture(false));
+    g_mock_bsp.auto_adc_on_tick = true;
+    can_queue_enable_and_position();
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_QUICK_STOP)));
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_QUICK_STOP) && g_mock_bsp.moe_enabled);
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_DISABLE)));
+    can_queue_enable_and_position();
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_DISABLE)));
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_IDLE) && !g_mock_bsp.moe_enabled && !g_servo.can_session_active);
+}
+
+static void test_can_fault_reset_before_first_mode(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_raw = 1600U;
+    Servo_App_Init();
+    g_mock_bsp.auto_adc_on_tick = false;
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_IDLE) && !Servo_Enc_IsReady());
+    ASSERT_TRUE(can_inject_poll(can_estop) && (g_servo.first_fault == SERVO_FAULT_ESTOP));
+    position_ms(BOARD_RESET_VBUS_TICKS, 0U);
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_FAULT_RESET)) && Servo_Fault_HasAny());
+    ASSERT_TRUE(can_inject_poll(can_safe));
+    MockBsp_AdvanceMs(1U); /* 无新 ADC 样本，必须从头累计母线合格窗口。 */
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_FAULT_RESET)) && Servo_Fault_HasAny());
+    position_ms(BOARD_RESET_VBUS_TICKS - 1U, 0U);
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_FAULT_RESET)) && Servo_Fault_HasAny());
+    position_ms(1U, 0U);
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_FAULT_RESET)));
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_IDLE) && !Servo_Fault_HasAny() && !g_mock_bsp.moe_ever_enabled);
+    ASSERT_TRUE(!Servo_Enc_IsReady() && !g_servo.can_session_active);
+    g_mock_bsp.auto_adc_on_tick = true;
+    ASSERT_TRUE(can_inject_poll(can_mode()) && Servo_Enc_IsReady());
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_ENABLE)));
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_RUNNING) && g_mock_bsp.moe_enabled);
+
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Init();
+    g_mock_bsp.auto_adc_on_tick = false;
+    Servo_App_LatchFault(SERVO_FAULT_OVERSPEED);
+    position_ms(BOARD_RESET_VBUS_TICKS, 0U);
+    ASSERT_TRUE(!Servo_Enc_IsReady() && !Servo_App_ResetFault(false, false));
+}
+
+static void test_can_local_speed_quick_stop(void)
+{
+    ASSERT_TRUE(speed_test_start());
+    position_ms(3U, 0U);
+    ASSERT_TRUE(!g_servo.can_session_active && g_servo.pwm_enable_cmd);
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_QUICK_STOP)));
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_QUICK_STOP) && !g_servo.pwm_enable_cmd && g_mock_bsp.moe_enabled);
+    position_ms(50U, 0U);
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_QUICK_STOP);
+    g_servo.pwm_enable_cmd = 1U; /* 停稳同拍也不能积压重启。 */
+    position_ms(1U, 0U);
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_IDLE) && !g_mock_bsp.moe_enabled && !g_servo.pwm_enable_cmd);
+    ASSERT_TRUE(!g_servo.can_session_active && !Servo_Fault_HasAny());
+
+    ASSERT_TRUE(speed_test_start());
+    position_ms(10U, 1U);
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_QUICK_STOP)));
+    position_ms(3U, 1U);
+    ASSERT_TRUE(g_servo.iq_ref_applied < 0.0f);
+    position_ms(497U, 1U);
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_QUICK_STOP) && g_mock_bsp.moe_enabled);
+    position_ms(1U, 1U);
+    ASSERT_TRUE((g_servo.first_fault == SERVO_FAULT_QUICK_STOP_TIMEOUT) && !g_mock_bsp.moe_enabled);
+    Servo_App_QuickStop();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_FAULT);
+}
+
+static void test_can_quick_stop_homing_and_local_excitation(void)
+{
+    zero_cal_fixture();
+    g_servo.zero_cal_cmd = 1U;
+    MockBsp_AdvanceMs(1U);
+    Servo_App_Poll();
+    ASSERT_TRUE((Servo_Can_GetState() == MOTION_CAN_STATE_HOMING) && g_mock_bsp.moe_enabled);
+    g_mock_bsp.auto_adc_on_tick = false;
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_QUICK_STOP)));
+    ASSERT_TRUE((Servo_Can_GetState() == MOTION_CAN_STATE_IDLE) && !g_mock_bsp.moe_enabled);
+    ASSERT_TRUE(!Servo_ZeroCal_IsActive() && (g_servo.zero_cal_err == ZCAL_ERR_ABORTED) && !g_servo.pwm_enable_cmd);
+    position_ms(2U, 0U);
+    ASSERT_TRUE(!g_mock_bsp.moe_enabled && !Servo_Fault_HasAny());
+
+    for (uint8_t mode = SERVO_MODE_VF; mode <= SERVO_MODE_CURR_ROT; mode++)
+    {
+        ASSERT_TRUE(rotation_test_start(mode));
+        ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_QUICK_STOP)));
+        ASSERT_TRUE((g_servo.state == SERVO_STATE_IDLE) && !g_mock_bsp.moe_enabled && !g_servo.pwm_enable_cmd);
+    }
+}
+
+static void test_can_position_sequence_and_timeouts(void)
+{
+    ASSERT_TRUE(can_fixture(true));
+    ASSERT_TRUE(can_inject_poll(can_position(255U, 5000)) && g_servo.has_valid_seq);
+    position_ms(10U, 0U);
+    ASSERT_TRUE(g_servo.pos_ref_counts > 100);
+    ASSERT_TRUE(can_inject_poll(can_position(0U, -5000)));
+    position_ms(32U, 0U);
+    ASSERT_TRUE(g_servo.pos_ref_counts < 100);
+    ASSERT_TRUE(can_inject_poll(can_position(127U, -5000)));
+    position_ms(50U, 0U);
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING);
+    ASSERT_TRUE(MockBsp_CanRx(can_position(127U, 8000))); /* 重复 */
+    ASSERT_TRUE(MockBsp_CanRx(can_position(255U, 8000))); /* 差值 128 */
+    ASSERT_TRUE(MockBsp_CanRx(can_position(126U, 8000))); /* 过期 */
+    BspCan_Frame_t bad = can_position(128U, 1000000);
+    bad.dlc = 7U;
+    ASSERT_TRUE(MockBsp_CanRx(bad));
+    bad.dlc = 8U;
+    bad.data[1] = 0x11U;
+    ASSERT_TRUE(MockBsp_CanRx(bad));
+    bad.data[1] = 0x10U;
+    bad.data[2]++;
+    ASSERT_TRUE(MockBsp_CanRx(bad));
+    bad.data[2]--;
+    bad.data[6] = 9U;
+    ASSERT_TRUE(MockBsp_CanRx(bad));
+    bad.data[6] = 0U;
+    bad.id = 0x201U;
+    ASSERT_TRUE(can_inject_poll(bad));
+    position_ms(1U, 0U);
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_QUICK_STOP);
+    position_ms(249U, 0U);
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_IDLE) && g_servo.can_session_active);
+    position_ms(1U, 0U);
+    ASSERT_TRUE((g_servo.first_fault == SERVO_FAULT_CAN_WDG) && !g_mock_bsp.moe_enabled);
+    ASSERT_TRUE(g_mock_bsp.can_emcy.data[0] == 0x0CU);
+    position_ms(8U, 0U);
+    /* 复位只能退到 IDLE，同批积压的使能与目标不得重启。 */
+    ASSERT_TRUE(MockBsp_CanRx(can_ctrl(MOTION_CAN_CTRL_FAULT_RESET)));
+    ASSERT_TRUE(MockBsp_CanRx(can_ctrl(MOTION_CAN_CTRL_ENABLE)));
+    ASSERT_TRUE(can_inject_poll(can_position(1U, 8000)));
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_IDLE) && !g_mock_bsp.moe_enabled && !g_servo.has_valid_seq);
+
+    ASSERT_TRUE(can_fixture(true));
+    for (uint8_t i = 0U; i < 5U; i++)
+    {
+        position_ms(100U, 0U);
+        ASSERT_TRUE(can_inject_poll(can_heartbeat));
+    }
+    ASSERT_TRUE(g_servo.can_session_active && (g_servo.state == SERVO_STATE_IDLE));
+}
+
+static void test_can_safety_order_and_full_queue(void)
+{
+    ASSERT_TRUE(can_fixture(false));
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.can_order = UINT32_MAX - 1U;
+    ASSERT_TRUE(MockBsp_CanRx(can_ctrl(MOTION_CAN_CTRL_ENABLE)));
+    ASSERT_TRUE(can_inject_poll(can_safe)); /* 顺序戳从 UINT32_MAX 回绕到零 */
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_IDLE) && !g_mock_bsp.moe_ever_enabled);
+    ASSERT_TRUE(MockBsp_CanRx(can_ctrl(MOTION_CAN_CTRL_ENABLE)));
+    ASSERT_TRUE(MockBsp_CanRx(can_position(1U, 4000)));
+    ASSERT_TRUE(MockBsp_CanRx(can_safe));
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_ENABLE)));
+    ASSERT_TRUE(g_mock_bsp.moe_enabled && !g_servo.has_valid_seq && (g_mock_bsp.request_moe_cnt == 1U));
+    g_mock_bsp.auto_adc_on_tick = false;
+    for (uint32_t i = 0U; i < BSP_CAN_RX_CAPACITY; i++)
+    {
+        ASSERT_TRUE(MockBsp_CanRx(can_heartbeat));
+    }
+    ASSERT_TRUE(!MockBsp_CanRx(can_heartbeat));
+    ASSERT_TRUE(MockBsp_CanRx(can_estop));
+    ASSERT_TRUE(BSP_Can_IsEstopActive());
+    ASSERT_TRUE(can_inject_poll(can_safe));
+    ASSERT_TRUE(!BSP_Can_IsEstopActive());
+    ASSERT_TRUE((Servo_Can_GetState() == MOTION_CAN_STATE_FAULT_LATCHED) && !g_mock_bsp.moe_enabled);
+    ASSERT_TRUE(g_servo.first_fault == SERVO_FAULT_ESTOP);
+    ASSERT_TRUE((g_mock_bsp.can_emcy.data[0] == 0x0DU) && (g_mock_bsp.can_emcy.data[2] == 2U));
+    ASSERT_TRUE(can_inject_poll(can_estop));
+    position_ms(6U, 0U); /* 重复急停也会重建故障代次和复位稳定窗口 */
+    ASSERT_TRUE(BSP_Can_IsEstopActive()); /* 读取安全槽不能解除急停请求 */
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_FAULT_RESET)) && Servo_Fault_HasAny());
+    ASSERT_TRUE(can_inject_poll(can_safe) && Servo_Fault_HasAny() && !g_mock_bsp.moe_enabled);
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_FAULT_RESET)) && !Servo_Fault_HasAny());
+    ASSERT_TRUE(!g_mock_bsp.moe_enabled && (g_servo.state == SERVO_STATE_IDLE));
+}
+
+static void can_inject_safe_disable(void)
+{
+    (void)MockBsp_CanRx(can_safe);
+}
+
+static void test_can_safety_during_dispatch_and_precheck(void)
+{
+    ASSERT_TRUE(can_fixture(false));
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.can_pop_hook = can_inject_safe_disable;
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_ENABLE)));
+    ASSERT_TRUE(!g_mock_bsp.moe_ever_enabled && (g_servo.state == SERVO_STATE_IDLE));
+    g_mock_bsp.set_duty_hook = can_inject_safe_disable;
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_ENABLE)));
+    ASSERT_TRUE(!g_mock_bsp.moe_ever_enabled && (g_servo.state == SERVO_STATE_IDLE));
+    ASSERT_TRUE((g_mock_bsp.set_duty_hook == NULL) && (g_mock_bsp.request_moe_cnt == 0U));
+    /* 安全事件到达前已积压的本地标定也不能在同一拍开波。 */
+    g_servo.zero_cal_cmd = 1U;
+    MockBsp_AdvanceMs(1U);
+    ASSERT_TRUE(can_inject_poll(can_safe));
+    ASSERT_TRUE(!g_mock_bsp.moe_ever_enabled && (g_servo.state == SERVO_STATE_IDLE));
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_ENABLE)) && g_mock_bsp.moe_enabled);
+    g_mock_bsp.can_events.rf0l = true;
+    Servo_App_Poll();
+    ASSERT_TRUE(!g_mock_bsp.moe_enabled && (g_servo.first_fault == SERVO_FAULT_CAN_RF0L));
+}
+
+static void test_can_invalid_frame_preserves_sequence_and_limits(void)
+{
+    ASSERT_TRUE(can_fixture(true));
+    ASSERT_TRUE(can_inject_poll(can_position(10U, 153)));
+    BspCan_Frame_t bad = can_position(11U, -2000);
+    bad.data[1] = 0x20U;
+    ASSERT_TRUE(can_inject_poll(bad));
+    BspCan_Frame_t good = can_position(11U, 5000);
+    good.data[6] = 10U; /* 0.10 rad/s */
+    ASSERT_TRUE(can_inject_poll(good));
+    position_ms(48U, 0U);
+    ASSERT_TRUE((g_servo.pos_ref_counts > 100) && (g_servo.pos_ref_counts <= 104));
+    ASSERT_TRUE((g_servo.speed_ramp_rpm > 0.0f) && (g_servo.speed_ramp_rpm < 0.96f));
+    BspCan_Frame_t malformed = can_ctrl(MOTION_CAN_CTRL_DISABLE);
+    malformed.data[7] = 1U;
+    ASSERT_TRUE(can_inject_poll(malformed));
+    ASSERT_TRUE(g_mock_bsp.moe_enabled);
+    position_ms(252U, 0U);
+    malformed = can_heartbeat;
+    malformed.data[0] = 6U;
+    ASSERT_TRUE(can_inject_poll(malformed));
+    MockBsp_AdvanceMs(1U);
+    ASSERT_TRUE(MockBsp_CanRx(can_ctrl(MOTION_CAN_CTRL_FAULT_RESET)));
+    ASSERT_TRUE(MockBsp_CanRx(can_ctrl(MOTION_CAN_CTRL_ENABLE)));
+    ASSERT_TRUE(can_inject_poll(can_heartbeat));
+    ASSERT_TRUE((g_servo.first_fault == SERVO_FAULT_CAN_WDG) && !g_mock_bsp.moe_enabled);
+}
+
+static void test_can_rf0l_and_bus_off_recovery(void)
+{
+    ASSERT_TRUE(can_fixture(false));
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.can_events.rf0l = true;
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_ENABLE)));
+    ASSERT_TRUE(!Servo_Fault_HasAny() && !g_mock_bsp.moe_ever_enabled && (g_servo.state == SERVO_STATE_IDLE));
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_ENABLE)) && g_mock_bsp.moe_enabled);
+    ASSERT_TRUE(can_fixture(true));
+    position_ms(103U, 0U);
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_IDLE) && g_servo.can_session_active);
+    g_mock_bsp.can_events.rf0l = true;
+    ASSERT_TRUE(can_inject_poll(can_safe));
+    ASSERT_TRUE((g_servo.first_fault == SERVO_FAULT_CAN_RF0L) && !g_mock_bsp.moe_enabled);
+    ASSERT_TRUE((g_mock_bsp.can_emcy.data[0] == 0xFFU) && (g_mock_bsp.can_emcy.data[3] != 0U));
+    ASSERT_TRUE(can_fixture(true));
+    g_mock_bsp.can_bus_off = true;
+    Servo_App_Poll();
+    ASSERT_TRUE((g_servo.first_fault == SERVO_FAULT_CAN_BUS_OFF) && !g_mock_bsp.moe_enabled);
+    position_ms(200U, 0U);
+    ASSERT_TRUE(g_mock_bsp.can_recoveries == 0U);
+    position_ms(1U, 0U);
+    ASSERT_TRUE(g_mock_bsp.can_recoveries == 1U);
+    position_ms(200U, 0U);
+    ASSERT_TRUE(g_mock_bsp.can_recoveries == 1U);
+    position_ms(1U, 0U);
+    ASSERT_TRUE(g_mock_bsp.can_recoveries == 2U);
+    ASSERT_TRUE(MockBsp_CanRx(can_ctrl(MOTION_CAN_CTRL_FAULT_RESET)));
+    ASSERT_TRUE(MockBsp_CanRx(can_ctrl(MOTION_CAN_CTRL_ENABLE)));
+    g_mock_bsp.can_bus_off = false;
+    Servo_App_Poll();
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_FAULT) && !g_mock_bsp.moe_enabled);
+    ASSERT_TRUE((g_mock_bsp.can_emcy.data[0] == 0x0EU) && (g_mock_bsp.can_emcy_count == 1U));
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_FAULT_RESET)));
+    ASSERT_TRUE((g_servo.state == SERVO_STATE_IDLE) && !g_mock_bsp.moe_enabled);
+}
+
+static void test_can_feedback_emcy_and_hard_fault(void)
+{
+    ASSERT_TRUE(can_fixture(true));
+    position_ms(5U, 0U);
+    const uint32_t sent = g_mock_bsp.can_feedback_count;
+    position_ms(4U, 0U);
+    ASSERT_TRUE(g_mock_bsp.can_feedback_count == sent);
+    position_ms(1U, 0U);
+    ASSERT_TRUE(g_mock_bsp.can_feedback_count == sent + 1U);
+    MotionCan_FocFeedbackFrame_t fb;
+    ASSERT_TRUE(MotionCan_DecodeFocFeedback(g_mock_bsp.can_feedback.data, g_mock_bsp.can_feedback.dlc, &fb) == MOTION_CAN_OK);
+    ASSERT_TRUE((fb.pos_mrad == 153) && (fb.state == MOTION_CAN_STATE_OP_ENABLED));
+    g_mock_bsp.can_tx_busy = true;
+    position_ms(80U, 16U);
+    ASSERT_TRUE((g_servo.first_fault == SERVO_FAULT_OVERSPEED) && (g_mock_bsp.can_emcy_count == 0U));
+    g_mock_bsp.can_tx_busy = false;
+    position_ms(5U, 16U);
+    ASSERT_TRUE((g_mock_bsp.can_emcy_count == 1U) && (g_mock_bsp.can_emcy.data[0] == 0x0FU));
+    ASSERT_TRUE(MotionCan_DecodeFocFeedback(g_mock_bsp.can_feedback.data, g_mock_bsp.can_feedback.dlc, &fb) == MOTION_CAN_OK);
+    ASSERT_TRUE((fb.pos_mrad == INT16_MAX) && (fb.vel_crad_s == INT16_MAX) && (fb.fault_code == 0x0FU));
+    position_ms(180U, (uint16_t)-16);
+    ASSERT_TRUE(MotionCan_DecodeFocFeedback(g_mock_bsp.can_feedback.data, g_mock_bsp.can_feedback.dlc, &fb) == MOTION_CAN_OK);
+    ASSERT_TRUE((fb.pos_mrad == INT16_MIN) && (fb.vel_crad_s == INT16_MIN));
+    Servo_App_OnBreakIrq();
+    position_ms(60U, 0U);
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_FAULT_RESET)));
+    ASSERT_TRUE(can_inject_poll(can_ctrl(MOTION_CAN_CTRL_ENABLE)));
+    ASSERT_TRUE((g_servo.first_fault == SERVO_FAULT_OVERSPEED) && !g_mock_bsp.moe_enabled);
+    ASSERT_TRUE((g_mock_bsp.can_emcy_count == 2U) && (g_mock_bsp.can_emcy.data[0] == 1U));
+    /* 新硬件故障活动码与本机首故障分开保留。 */
+    ASSERT_TRUE(g_mock_bsp.can_feedback.data[1] == MOTION_CAN_FAULT_OCP_HW);
+}
+
 int main(void)
 {
+    RUN_TEST(test_can_startup_and_disconnected_idle);
+    RUN_TEST(test_can_management_and_state_mapping);
+    RUN_TEST(test_can_position_backlog_before_enable);
+    RUN_TEST(test_can_fault_reset_before_first_mode);
+    RUN_TEST(test_can_local_speed_quick_stop);
+    RUN_TEST(test_can_quick_stop_homing_and_local_excitation);
+    RUN_TEST(test_can_position_sequence_and_timeouts);
+    RUN_TEST(test_can_safety_order_and_full_queue);
+    RUN_TEST(test_can_safety_during_dispatch_and_precheck);
+    RUN_TEST(test_can_invalid_frame_preserves_sequence_and_limits);
+    RUN_TEST(test_can_rf0l_and_bus_off_recovery);
+    RUN_TEST(test_can_feedback_emcy_and_hard_fault);
+    RUN_TEST(test_position_regen_direction_and_speed_cap);
+    RUN_TEST(test_position_quick_stop_braking);
+    RUN_TEST(test_position_unconnected_wrap_and_late_frames);
+    RUN_TEST(test_position_fault_classes_and_freshness);
+    RUN_TEST(test_position_anchor_sequence_and_reentry);
+    RUN_TEST(test_position_watchdogs_and_stop_deadline);
+    RUN_TEST(test_position_coast_and_reset);
+    RUN_TEST(test_position_idle_gap_and_fault_gap);
+    RUN_TEST(test_position_reset_hysteresis_and_races);
+    RUN_TEST(test_position_debug_mutex_and_regen);
     RUN_TEST(test_board_cfg_static_invariants);
     RUN_TEST(test_fault_first_fault_preservation_and_latch);
     RUN_TEST(test_fault_sw_ocp_debounce_and_nan);

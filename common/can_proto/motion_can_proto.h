@@ -20,6 +20,7 @@
 #define MOTION_CAN_ID_RPDO1_STEPPER (0x202U) /* G0B1 -> F405，100 Hz 步进控制帧，DLC=8 */
 #define MOTION_CAN_ID_CTRL_FOC (0x301U)      /* G0B1 -> G431，精简 CiA 402 管理帧，DLC=8 */
 #define MOTION_CAN_ID_CTRL_STEPPER (0x302U)  /* G0B1 -> F405，精简 CiA 402 管理帧，DLC=8 */
+#define MOTION_CAN_ID_RPDO2_POS_FOC (0x401U) /* G0B1 -> G431，单位置控制帧，DLC=8 */
 #define MOTION_CAN_ID_HEARTBEAT (0x700U)     /* G0B1 -> All，10 Hz 主站保活帧，DLC=2 */
 
 /* 各帧固定 DLC 长度定义（字节） */
@@ -28,6 +29,13 @@
 #define MOTION_CAN_DLC_PDO (8U)
 #define MOTION_CAN_DLC_CTRL (8U)
 #define MOTION_CAN_DLC_HEARTBEAT (2U)
+
+/* 单位置模式与指令范围 */
+#define MOTION_CAN_FOC_MODE_POSITION (5U)        /* 管理帧子模式，位置闭环 */
+#define MOTION_CAN_POS_VER_FLAGS (0x10U)         /* 版本 1，保留位全零 */
+#define MOTION_CAN_POS_LIMIT_MRAD (1000000)      /* 绝对位置幅值上限，mrad */
+#define MOTION_CAN_POS_MIN_CRAD_S (10U)          /* 非零限速下界，0.01 rad/s */
+#define MOTION_CAN_POS_MAX_CRAD_S (20944U)       /* 限速上界，0.01 rad/s */
 
 /* 4-bit 滚码上限 */
 #define MOTION_CAN_SEQ_MAX (15U)
@@ -108,6 +116,7 @@ typedef enum
     MOTION_CAN_FAULT_CAN_WDG_TIMEOUT = 0x0CU, /* CAN 双向看门狗超时 */
     MOTION_CAN_FAULT_ESTOP_BROADCAST = 0x0DU, /* 主站 0x000 全网急停广播锁存 */
     MOTION_CAN_FAULT_CAN_BUS_OFF = 0x0EU,     /* CAN 控制器 Bus-Off 离线故障 */
+    MOTION_CAN_FAULT_OVERSPEED = 0x0FU,       /* 机械转速连续超限 */
     MOTION_CAN_FAULT_INTERNAL = 0xFFU         /* 未分类内部断言/异常故障 */
 } MotionCan_FaultCode_t;
 
@@ -161,6 +170,14 @@ typedef struct
     float kd;          /* 速度阻尼增益 ([0.0, 2.0]) */
     float iq_ff_a;     /* 前馈 q 轴电流 (A, [-3.0, +3.0]) */
 } MotionCan_MitCmdFrame_t;
+
+/* 0x401 单位置控制帧，版本字由编解码器固定。 */
+typedef struct
+{
+    uint8_t seq;             /* 8 位递增滚码，0..255 */
+    int32_t target_pos_mrad; /* 多圈目标位置，mrad */
+    uint16_t max_vel_crad_s; /* 最大速度，0.01 rad/s，零表示本机默认值 */
+} MotionCan_PosCmdFrame_t;
 
 /* 0x181 FOC TPDO1 实时反馈帧结构体 */
 typedef struct
@@ -246,6 +263,15 @@ MotionCan_Status_t MotionCan_EncodeMitCmd(const MotionCan_MitCmdFrame_t *frame,
 MotionCan_Status_t MotionCan_DecodeMitCmd(const uint8_t *data,
                                           uint8_t dlc,
                                           MotionCan_MitCmdFrame_t *out_frame);
+
+/* 0x401 固定八字节，校验失败时保留调用方原输出。 */
+MotionCan_Status_t MotionCan_EncodePosCmd(const MotionCan_PosCmdFrame_t *frame,
+                                         uint8_t out_data[8], uint8_t *out_dlc);
+MotionCan_Status_t MotionCan_DecodePosCmd(const uint8_t *data, uint8_t dlc,
+                                         MotionCan_PosCmdFrame_t *out_frame);
+
+/* 反馈量已换算成协议单位，先饱和再四舍五入，非数值回退到零。 */
+int16_t MotionCan_SaturateI16(float value);
 
 /* 0x181 FOC TPDO1 实时反馈编解码 */
 MotionCan_Status_t MotionCan_EncodeFocFeedback(const MotionCan_FocFeedbackFrame_t *frame,

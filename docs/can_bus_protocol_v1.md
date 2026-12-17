@@ -4,7 +4,11 @@
 
 ---
 
-## 1. 已验证的硬件基线与物理层约束
+## 1. 硬件基线与物理层约束
+
+> **实现范围**　[共享协议库](../common/can_proto/motion_can_proto.h)与 `G431` 经典 CAN 500 kbps 驱动（`bsp_can` / `servo_can`）已接入目标工程，并已完成 `G431` 单位置闭环（`0x401` / `0x301` / `0x000` / `0x700` / `0x181` / `0x081`）主机单测与 24 V 裸轴全项验收（详见[测试记录](test-log.md)）。
+>
+> **版本边界**　`0x201`（MIT 64-bit 紧凑帧）保留协议定义与编解码，留待后续力位混控阶段启用；单位置控制独立使用 `0x401`（版本字 `0x10`，小端序，8-bit 递增滚码）。`0x000 SAFE_DISABLE (cmd=2)` 除在运行态安全封波外，亦作为外部急停请求电平的解除信号，但绝不清除已进入的 `FAULT_LATCHED` 锁存态（仍须显式 `0x301 CMD_FAULT_RESET`）。
 
 - **全链路物理层**：仅支持 Classic CAN 2.0（11-bit 标准帧），标称波特率 **500 kbps**，单帧最大 **8 字节**（无 CAN-FD / 无 EtherCAT）。
 - **三板位时序（已核实对齐）**：
@@ -48,6 +52,7 @@
 | `0x202` | `G0B1 → F405` | `100 Hz` | `8` | `F405` RPDO1 实时控制帧 |
 | `0x301` | `G0B1 → G431` | 事件触发 | `8` | `G431` 精简 CiA 402 状态机与管理帧 |
 | `0x302` | `G0B1 → F405` | 事件触发 | `8` | `F405` 精简 CiA 402 状态机与管理帧 |
+| `0x401` | `G0B1 → G431` | `200 Hz` | `8` | `G431` RPDO2 单位置控制帧（版本 `0x10`，小端序多圈 `mrad`） |
 | `0x700` | `G0B1 → All` | `10 Hz` | `2` | 主站 Heartbeat 保活帧 |
 
 ### 2.3 总线带宽预算
@@ -121,7 +126,8 @@
 | `0x0C` | `MOTION_CAN_FAULT_CAN_WDG_TIMEOUT` | `2` (`FATAL_LATCH`) | CAN 看门狗超时（从站 `> 300 ms` 无保活/控制，主站 `> 50 ms` 丢反馈） | 全网 |
 | `0x0D` | `MOTION_CAN_FAULT_ESTOP_BROADCAST` | `2` (`FATAL_LATCH`) | 收到主站 `0x000` 全网急停广播（`cmd = 1`），强制锁存封波 | 全网 |
 | `0x0E` | `MOTION_CAN_FAULT_CAN_BUS_OFF` | `2` (`FATAL_LATCH`) | CAN 控制器发生 Bus-Off 离线故障（硬件恢复后维持锁存） | 全网 |
-| `0xFF` | `MOTION_CAN_FAULT_INTERNAL` | `2` (`FATAL_LATCH`) | 未分类内部固件断言/异常故障 | 全网 |
+| `0x0F` | `MOTION_CAN_FAULT_OVERSPEED` | `2` (`FATAL_LATCH`) | 机械转速连续超限 | `G431`；映射 `SERVO_FAULT_OVERSPEED` |
+| `0xFF` | `MOTION_CAN_FAULT_INTERNAL` | `2` (`FATAL_LATCH`) | 未分类内部固件断言/异常故障（含 `G431` 快停超时、FIFO0 丢帧，通过 `aux_val` 区分原始故障位） | 全网 |
 
 ---
 
@@ -213,15 +219,28 @@
 | `B0` | `master_state` | `uint8_t` | 主站全局调度状态（使用统一状态编码 `0..5`） |
 | `B1` | `seq` | `uint8_t` | 主站心跳递增滚码（`0..255`） |
 
+### 5.9 `0x401`：FOC 单位置实时控制帧（`G0B1 → G431`，200 Hz，DLC = `8`）
+
+| 字节 | 字段 | 类型 | 比例尺与说明 |
+|---|---|---|---|
+| `B0` | `seq` | `uint8_t` | 8-bit 递增滚码（`0..255` 回绕）；首帧任意，后续仅接纳 `(uint8_t)(new - last) ∈ [1, 127]`，重复（`0`）与乱序（`128..255`）拒收且不刷新超时计时器 |
+| `B1` | `ver_flags` | `uint8_t` | 固定 `0x10`（版本 1，低 4 位保留清零） |
+| `B2..B5` | `target_pos_mrad` | `int32_t` (LE) | 多圈机械目标位置，单位 `0.001 rad`（范围 `[-1000000, +1000000] mrad`） |
+| `B6..B7` | `max_vel_crad_s` | `uint16_t` (LE) | 限速上限，单位 `0.01 rad/s`（`0` 表示采用本机默认限速，非零合法范围 `[10, 20944]`） |
+
+> 配合 `0x301 CMD_SET_MODE (cmd=6, sub_mode=5)` 切入位置闭环后使用。`0x181` 反馈字段在宽类型转 `int16_t` 前执行显式饱和钳位（`MotionCan_SaturateI16`）。
+
 ---
 
 ## 6. 实时性与安全硬约束
 
 1. **快环隔离**：`G431` 的 `FDCAN1_IT0_IRQHandler` 仅执行 RX FIFO0 收帧入队或置标志，**严禁在中断内执行浮点解包或直接改写 20 kHz 电流环状态**；统一在 1 ms 主循环解包并通过原子快照交接给快环。
-2. **双向看门狗**：
-   - **从站看门狗（`> 300 ms`）**：从站连续 `> 300 ms` 未收到主站 `0x700` Heartbeat 或本节点 `RPDO1`，自动触发 `MOTION_CAN_FAULT_CAN_WDG_TIMEOUT (0x0C)` 并单向锁存入 `STATE_FAULT_LATCHED`。
+2. **两层超时与双向看门狗**（从站毫秒门限预留 `+1 ms` 时基量化余量）：
+   - **从站运动目标超时（`≥ 51 ms`）**：位置使能态连续 `≥ 51 ms` 未收到合法新序号 `0x401` 但总线心跳仍活时，进入 `QUICK_STOP` 受控减速（`|ω| < 5 rpm` 保持 `≥ 51 ms` 落回 `IDLE` 不锁存；`≥ 501 ms` 未停稳则锁存内部快停超时故障）。
+   - **从站联机会话看门狗（`≥ 301 ms`）**：进入 CAN 联机会话（`can_session_active`）后，即便因运动超时退回 `IDLE` 仍保留原计时基准；连续 `≥ 301 ms` 无合法总线控制/心跳即锁存 `MOTION_CAN_FAULT_CAN_WDG_TIMEOUT (0x0C)` 进入 `STATE_FAULT_LATCHED`。未联机上电不启狗。
    - **主站看门狗（`> 50 ms`）**：主站对已处于 `STATE_OP_ENABLED` 的从站，若连续 `> 50 ms` 未收到 `TPDO1`（或滚码 `seq` 停滞不变），立刻广播 `0x000 (cmd = 1)` 全网急停锁存。
-3. **全局过滤器硬要求**：`STM32G431` 启用 `FDCAN1` 时必须显式调用 `HAL_FDCAN_ConfigGlobalFilter(..., FDCAN_REJECT, FDCAN_REJECT, ...)` 拒收未匹配滤波器的无关帧。
+3. **全局过滤器与接收安全**：`STM32G431` 启用 `FDCAN1` 时必须显式调用 `HAL_FDCAN_ConfigGlobalFilter(..., FDCAN_REJECT, FDCAN_REJECT, ...)` 拒收无关帧；`0x000` 安全广播走独立于普通 SPSC 队列的原子槽并配全局单调顺序戳 `rx_order_seq`，消费安全事件时作废更早积压的普通控制帧；联机态硬件 `RF0L` 溢出触发安全封波锁存。
+4. **CubeMX 配置维护提示**：当前 `firmware/Core/Inc/stm32g4xx_hal_conf.h` 中的 `#define HAL_FDCAN_MODULE_ENABLED` 位于 CubeMX 用户保护区外（`.ioc` 尚未启用 `FDCAN1`），后续若使用 CubeMX 重新生成代码，须确认保留该宏与 `stm32g4xx_hal_fdcan.{h,c}`。
 
 ---
 

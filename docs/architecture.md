@@ -1,65 +1,56 @@
 # 软件架构与实时调度设计
 
-![单关节 FOC 伺服驱动系统架构](images/foc_system_architecture.png)
+[早期系统构想图，含规划功能](images/foc_system_architecture.svg) · [保护与故障](safety.md) · [实测记录](test-log.md)
 
-> 矢量源文件：[images/foc_system_architecture.svg](images/foc_system_architecture.svg)
-
-本项目采用**五层单向依赖解耦架构**，核心目标是将 ST HAL / 寄存器细节隔离在板级层内，使通信协议层、安全状态机与纯 C FOC 算法层均保持**零 HAL 依赖**，既便于代码审查，也为 PC 端 `gcc` 主机单元测试提供直接前提。
-
----
-
-## 1. 五层模块与依赖边界
-
-| 层级 | 路径 | 依赖规则 | 核心职责 |
-| :--- | :--- | :--- | :--- |
-| **启动与胶水层** | `firmware/Core/` | HAL / CMSIS + `servo/`（异常向量直调 `bsp/` 为明确例外） | CubeMX 生成的时钟与外设初始化、中断向量分发；`NMI/HardFault/...` 异常向量薄胶水直调 `BSP_Power_EmergencyDisablePwm()` 硬封波；`main.c` 只做初始化和轮询调用 |
-| **板级抽象层（BSP）** | `firmware/bsp/` | **唯一允许直接访问 HAL/寄存器的业务层** | `board_cfg.h` 集中管理硬件参数与阈值；`bsp_power.h/.c` 封装 OPAMP、双 ADC、TIM1 PWM、COMP1+DAC3 Break、LED/调试脚、临界区、计时与屏障；`bsp_uart.h/.c` 封装 `USART3` 安全态发送（后续补 CAN 收发） |
-| **通信协议层** | `common/can_proto/`（已完成主机单测，M5 上板） | **零 HAL 依赖**（纯字节帧编解码） | Classic CAN（500 kbps，`PDO ≤ 8 B` / CiA 402 指令帧，后续按需扩展最小 CANopen 子集或 MIT 阻抗），与底层驱动解耦，支持主机端单测 |
-| **应用与安全层** | `firmware/servo/` | **零 HAL 依赖**（通过 `bsp/`、`common/can_proto/`、`foc/` 交互） | `servo_app.h/.c` 管理五态状态机与 `g_servo` 遥测；`servo_fault.h/.c` 管理故障位掩码、首故障锁存、软过流与母线过欠压判定；`servo_openloop.h/.c` 负责 M2 VF 开环；`servo_scope.h/.c` 负责 256 帧 × 32 B 单缓冲录波与安全态分片 CSV 导出 |
-| **纯 C 算法层** | `firmware/foc/`（M2–M3 已落地） | **零 HAL / 零 BSP 依赖**（纯 C11 + `<math.h>`） | Clarke / Park / 反 Park、零序中点法 SVPWM + `FOC_Svpwm_MaxVoltage`、d/q 双轴电流环 PI（含防溢出电压圆等比限幅与条件抗饱和），直接由 `tests/` 在主机端编跑单元测试 |
-
-### 关键板级抽象接口（`firmware/bsp/bsp_power.h`）
-
-- **模拟前端与功率输出**：`BSP_Power_InitAnalog()`、`BSP_Power_PreparePwm()`、`BSP_Power_TryEnableMoe()`、`BSP_Power_WaitUpdateEvent(timeout_ms)`、`BSP_Power_IsMoeEnabled()`、`BSP_Power_SetDuty(du, dv, dw)`、`BSP_Power_EmergencyDisablePwm()`
-- **硬件过流配置**：`BSP_Power_EnableHwOcp(w_offset_lsb, ocp_a, &dac_code)`、`BSP_Power_DisableBreakIT()`
-- **同步注入读值与计时**：`BSP_Power_ReadInjectedRaw(i_raw[3], &vbus_raw)`、`BSP_Power_ReadTimingFromTrigger(&out_ticks)`
-- **平台无关原语与串口**：`BSP_Power_GetTickMs()`、`BSP_Power_EnterCritical()` / `BSP_Power_ExitCritical()`、`BSP_Power_MemoryBarrier()`、`BSP_Power_SetFaultLed()`、`BSP_Power_ToggleHeartbeatLed()`、`BSP_Power_SetDebugPin()`、`BSP_Uart_WriteBlocking()`（`bsp_uart.h`）
-
----
-
-## 2. 三级执行上下文与数据流
+## 1. 模块与依赖边界
 
 ```text
-[异步硬件级] COMP1_OUT -> TIM1_BKIN -> 硬件直接清 MOE=0 -> Servo_App_OnBreakIrq()
-[20 kHz 快环] TIM1_TRGO2 (OC4REF) -> ADC1(U/W) + ADC2(V/Vbus) -> ADC2 JEOS -> Servo_App_OnAdcIrq()
-[ 1 ms 慢环 ] main() while(1) -> Servo_App_Poll()（状态推进、母线 UVP/OVP 判定、500 ms 心跳灯）
+Core（初始化、中断分发）
+  └─ servo（业务编排、CAN 适配与安全状态）
+       ├─ foc（纯 C 控制算法）
+       ├─ common/can_proto（纯 C 经典 CAN 协议库）
+       └─ bsp（板级适配）→ HAL / CMSIS / 外设寄存器
 ```
 
-### 2.1 20 kHz 快环（`50 µs` 周期）
+| 模块 | 职责与约束 |
+| --- | --- |
+| `firmware/Core/` | CubeMX 初始化与中断向量。主循环调用 `Servo_App_Poll()`。异常向量可直接调用 `BSP_Power_EmergencyDisablePwm()`。 |
+| `firmware/servo/` | `servo_app` 管理状态、位置/速度/电流调度与两层超时，`servo_can` 编排经典 CAN 接收/反馈/EMCY 与状态映射，`servo_enc` 负责启动角度、多圈位置展开和测速保护，`servo_fault` 锁存与分级清除故障，`servo_scope` 管理录波，`servo_openloop` 生成开环指令。只通过 BSP 访问硬件。 |
+| `firmware/bsp/` | `bsp_power` 封装功率、采样、计时与临界区，`bsp_encoder` 访问 SPI1、TIM4 和 DWT，`bsp_can` 封装 `FDCAN1` 500 kbps 收发、精确滤波、有界 ISR、16 帧 SPSC 队列与独立 `0x000` 安全槽，`bsp_uart` 负责串口导出。业务层的硬件依赖集中于此。 |
+| `firmware/foc/` | 坐标变换、SVPWM、电流与速度 PI、位置外环梯形规划（`foc_pos`）、角度和速度计算、速度斜坡、再生限流与频响分析。零 HAL、零 BSP 依赖。 |
+| `common/can_proto/` | [经典 CAN 编解码及精简六态模型](can_bus_protocol_v1.md)（含 `0x401` 单位置控制与 `0x0F` 超速码），已接入目标工程并支持主机独立编译。 |
 
-1. `TIM1` 工作在**中心对齐模式 1**（`170 MHz`，`ARR = 4250`，硬件死区 `DTG = 85 ≈ 500 ns`）。
-2. 使用 `TIM1_TRGO2 (OC4REF)` 作为双 ADC 注入组外部触发源，在当前已验证的低压开环占空比范围内采样落于三相下桥共同导通窗口内；注意 `ADC1`（Rank1=U、Rank2=W）与 `ADC2`（Rank1=V、Rank2=Vbus）按 Rank 顺序转换，M3 闭环前须按最晚完成的 W 相采样孔径确定调制上限 `D_max`。
-3. `ADC1` 注入组采样 U/W 两相电流（`6.5 Cycles`），`ADC2` 注入组 Rank 1 采样 V 相电流（`6.5 Cycles`）、Rank 2 采样 `PA0` 母线电压（`47.5 Cycles`），两次转换耗时合计约 `(6.5+12.5+47.5+12.5)/42.5 MHz ≈ 1.86 µs`。
-4. 仅由 `ADC2 JEOS` 触发 20 kHz 中断进入 `Servo_App_OnAdcIrq()`；读值前由 `BSP_Power_ReadInjectedRaw()` 先核验并清除 `ADC1 JEOS`，一次完成四路原始码读取，消除主循环阻塞轮询。
-5. 耗时与实时截止期：M1.2 空载实测应用回调内 `PB9` 脉宽 `542 ns`；M2.4 `RUNNING` 态（`Vq=0` 静止待命工况）实测 `PB9 = 12.75 µs`。因 `TIM1` 中心对齐 `ARR = 4250`、`RCR = 0` 且 `CH4 (Pulse = 4249)` 在上升段波峰前 1 拍触发，下一拍影子 `CCR` 在波谷 `UEV` 重载（总半周期 `4251 / 170 MHz ≈ 25.0 µs`），扣除 `ADC2` 转换 `1.86 µs` 后从序列完成到谷底约剩 `23.14 µs`。`BSP_Power_ReadTimingFromTrigger()` 直接从 `TRGO2` 触发点计拍至写完第 3 路 `CCR`（已含 `1.86 µs` ADC 转换，直接对标 `25.0 µs` 半周期）：M3.0 基线峰值 `18.12 µs`；M3.1 锁轴电流闭环三组实测峰值均为 **`17.21 µs`**（`2925 ticks`），距 `23.2 µs` 硬预算留有近 `6.0 µs` 余量。
+## 2. 数据从哪里来，何时生效
 
-> **为什么选 `TIM1_TRGO2 (OC4REF)` 而不是 `TIM1_CC4`？**  
-> M1.5 重构中专门改用 `OC4REF` 触发双 ADC，确保当故障触发硬件/软件清 `MOE = 0` 封波后，ADC 注入采样与 20 kHz 中断依然持续运行，从而在故障锁存状态下仍可实时观测母线电压与停摆监测。
+### 启动与反馈
 
-### 2.2 状态机与全局遥测（`firmware/servo/servo_app.h`）
+本机状态为 `INIT → CALIBRATING → IDLE → RUNNING / QUICK_STOP`，故障进入 `FAULT`。启动时保持封波，完成校准与保护检查。进入旋转模式前核对当前电机配对的电零位。需要冷启动时，在静止窗口读取 KTH7823 的 SPI 绝对角，对齐 TIM4 计数。运行与可恢复故障封波期间持续以 ABZ 四倍频计数差展开多圈机械位置（每圈 4096 计数）并维护测速；若发生长断档丢失位置连续性则标记 `pos_continuity_lost` 拒绝远程再使能。SPI 和 ABZ 共用同一芯片，无法排除共因失效。
 
-主状态机 `ServoState_t` 分为五个状态（M3.0 起默认上电进入封波待机态 `IDLE`）：
+### 20 kHz 采样与电流环
 
-1. `SERVO_STATE_INIT`：初始化模拟前端、双 ADC 校准、启动 `TIM1` 触发（此时 `MOE = 0`）。
-2. `SERVO_STATE_CALIBRATING`：零功率状态下采集 `1024` 帧静态电流计算三相零偏（超时 `200 ms`，合法范围 `[1800, 2300] LSB`）。
-3. `SERVO_STATE_IDLE`：校准、硬件过流静态检查及母线预检通过后默认进入的安全封波待机态（`MOE = 0`，`pwm_enable_cmd = 0`，20 kHz 采样在线），等待显式使能命令；仅可在 `IDLE` 安全态执行 `USART3` 录波 CSV 分片导出。
-4. `SERVO_STATE_RUNNING`：收到开波请求且不在导出态时，重新执行新鲜采样帧与母线 `[18, 32] V` 预检 → 预置 `50%` 占空比并等待硬件 `UEV` 生效 → 使能 6 路输出 → 短临界区内复核命令与无故障、清零旧电压指令后调用 `BSP_Power_TryEnableMoe()`（写 `MOE = 1` 后有界同步回读并联合复核 `MOE==1 && BIF==0 && COMP1==LOW`）打开功率输出。
-5. `SERVO_STATE_FAULT`：任一故障立即清 `MOE = 0`、清电压指令、点亮故障灯并保持锁存，所有观测字段（`adc_raw`、`i_abc`、`vbus_v`、`fault_mask`、`first_fault`、`timing_ticks_max`、`adc_pair_miss_cnt` 等）均通过 `g_servo` 供调试器实时核验。
+1. TIM1 在 170 MHz 下中心对齐运行，`ARR = 4250`。波峰附近的 `TRGO2 (OC4REF)` 触发双 ADC 注入组。封波后触发源仍可工作。
+2. ADC1 依次采 U、W 相，ADC2 依次采 V 相和母线电压。ADC2 序列约需 1.86 µs。`ADC2 JEOS` 进入中断，板级接口核对 ADC1 完成标志。配对缺失时跳过本次控制更新。
+3. `Servo_App_OnAdcIrq()` 更新电流、母线峰值、再生限制和编码器角度。速度模式读取上次速度环发布的有效 q 轴指令，按本窗口电流限制再钳位。旋转电流模式直接使用受限的电流指令。
+4. 电流环完成坐标变换、双轴 PI、电压圆限幅、死区补偿与调制。复核故障和复位状态后写入三路 CCR，波谷更新事件装载影子值。
+5. 写完 CCR 后读取控制链耗时，再进行到期的速度计算和录波。快环关键函数放在 CCMRAM，实际落位以目标构建的映射文件和反汇编为准。
 
----
+### 1 kHz 位置/速度环与录波
 
-## 3. 异常兜底与已知边界
+1 kHz 慢环在 ADC 中断内写完三路 CCR 后分频执行，正常每 20 个快环周期结算一次，依次执行测速保护、位置外环（位置模式）与速度 PI（避免调用嵌套压栈）。位置外环 `foc_pos`（留置 `.text.foc_slow`）采用多圈无符号 64 位差值、精确离散刹车距离梯形规划与再生禁加速冻结，输出直接进入速度 PI（不叠加速度斜坡）。时间基准与位移基准成对推进；再生限流在慢窗内取最严格的可用区间，避免限幅瞬间放宽。
 
-- **CPU 异常安全兜底**：`NMI`、`HardFault`、`MemManage`、`BusFault`、`UsageFault` 及 `Error_Handler` 均已补入 `BSP_Power_EmergencyDisablePwm()` 硬关 `MOE`，避免软件跑飞时桥臂直通或失控输出。
-- **双 ADC 并行勘误（ST ES0431 §2.5.11）**：当前 `ADC1`/`ADC2` 独立并行转换窗口存在重叠，M1.5 空载实测静态电流误差在 `±0.04 A` 内；待 M3 带载闭环时评估是否需要错相触发或调整分频。
-- **主机端单测与静态门禁**：`firmware/foc/` 与 `firmware/servo/` 均保持零 HAL 依赖，配合 `tests/mock_bsp.c` 已在 PC 端完成 **31/31** 纯 C 回归测试（`test_foc` 16/16 + `test_servo` 15/15），覆盖坐标变换、SVPWM、电压圆防溢出限幅、条件抗饱和、故障锁存与跨中断原子清零，并由 `tools/check_repo.py`（含 Cppcheck）自动守门。
+录波缓冲区为 256 帧，每帧 32 字节。速度模式按 20、40、80 或 200 拍降采样。窗口保留母线与耗时峰值，故障、限幅和缺拍等事件按位合并。速度 CSV 沿用原列名，`id_ref` 与 `id_meas` 分别存速度参考和反馈，单位 rpm。字段解读见 [速度录波分析工具](../tools/plot_m4_speed.py)。
+
+### 主循环与抢占
+
+主循环负责 CAN 帧消费/发送、命令发布、启停、两层超时检查、分级故障复位和安全态串口分片导出。主循环是命令快照与位置双槽目标的唯一写者，更新非活动槽后经过内存屏障切换索引。ADC 中断每拍取一次活动槽，不等待低优先级写者。运行期间锁定控制模式。
+
+硬件 Break 直接清除 MOE。软件中断抢占优先级依次为 Break（0）、ADC（1）、FDCAN1_IT0（3）、SysTick（15）。`FDCAN1_IT0` 有界执行（单次最多收 3 帧硬件 FIFO0，无浮点、无协议状态迁移），通过 SPSC 队列与独立 `0x000` 安全槽交接主循环。常规临界区用 BASEPRI 保留 Break 响应，故障与使能/复位提交处使用极短的全中断临界区（PRIMASK）。故障代次与使能代次用于隔离中断前后的旧命令。
+
+> CubeMX 维护提示：`firmware/Core/Inc/stm32g4xx_hal_conf.h` 中的 `#define HAL_FDCAN_MODULE_ENABLED` 位于用户保护区外，若后续使用 CubeMX 重新生成工程须确认保留。
+
+## 3. 时序与验证边界
+
+- `TRGO2 → 第三路 CCR 写完` 包含 ADC 转换。波谷前的物理窗口约 25 µs，项目保守预算为 `< 23.2 µs`。裸轴速度闭环验收另设 `≤ 14.0 µs` 的性能目标。转换时间只计一次。
+- `timing_overrun_cnt` 反映跨谷或测时无效。还需检查 `timing_ticks_max`。PB9 覆盖中断应用主体，不含异常压栈与外层包装。现有常规脉宽记录不能证明速度环与录波同拍的最大脉宽。
+- 双 ADC 独立并行转换窗口存在重叠，需关注 ST ES0431 §2.5.11。带载和高调制度下仍需核实采样孔径及模拟建立时间。
+- 新增中断时，按实际可抢占关系复核静态调用栈和主栈实测高水位。主机测试使用 `tests/mock_bsp.c`，时序和功率行为需另见[台架记录](test-log.md)。

@@ -43,9 +43,11 @@
 
 ---
 
-## 3. 故障位掩码定义（源自 `firmware/servo/servo_fault.h`）
+## 3. 故障位掩码定义与分级远程复位（源自 `firmware/servo/servo_fault.h` / `servo_can.h`）
 
-| 宏定义 | 位 / 掩码 | 含义 | M1.5 回归核验 |
+本机 `FAULT` 实行单向锁存与分级复位：硬故障与内部未列白名单故障禁止 CAN 远程清除（须排查后重新上电）；可恢复故障仅在物理条件消除且满足安全准入后，才允许通过 `0x301 CMD_FAULT_RESET` 在 `PRIMASK` 临界区内退回封波态 `IDLE`（绝不自动再使能）。下表的位掩码只用于本机，总线侧由 `servo_can` 映射为[统一故障码](can_bus_protocol_v1.md#42-统一故障码枚举uint8_t-fault_code)。
+
+| 宏定义 | 位 / 掩码 | 含义 | 触发条件或核验记录 |
 | :--- | :--- | :--- | :--- |
 | `SERVO_FAULT_NONE` | `0x00` | 无故障 | 24 V 正常态 `fault_mask = 0x00` |
 | `SERVO_FAULT_CALIB_FAIL` | `Bit 0` (`0x01`) | 零偏校准超时或越界 | 逻辑实现并入保护链路 |
@@ -55,3 +57,25 @@
 | `SERVO_FAULT_OCP_HW` | `Bit 4` (`0x10`) | W 相硬件过流（`COMP1 → TIM1 Break`） | 改 `DAC3->DHR12R1` 触发封波，恢复后保持锁存 |
 | `SERVO_FAULT_OCP_SW` | `Bit 5` (`0x20`) | 三相 20 kHz 软件过流（`±3 A`，M1.5 回归基线为 `±5 A`） | 注入偏置触发 `0x20`，再叠加欠压后 `mask=0x24` 且 `first_fault` 保持 `0x20` |
 | `SERVO_FAULT_INIT_FAIL` | `Bit 6` (`0x40`) | 模拟前端或 PWM 启动失败 | 启动链路失败保护 |
+| `SERVO_FAULT_ENC_ERR` | `Bit 7` (`0x80`) | 编码器种子、位置增量、测速或冻结检查失败 | 裸轴速度模式下已验证堵转冻结锁存 |
+| `SERVO_FAULT_OVERSPEED` | `Bit 8` (`0x100`) | 滤波速度连续 3 个结算窗越限 | 旋转电流模式 1500 rpm 已实测，速度/位置模式 3000 rpm 为配置阈值；总线映射 `0x0F` |
+| `SERVO_FAULT_CAN_WDG` | `Bit 9` (`0x200`) | 联机会话失联（`≥ 301 ms` 无总线控制/心跳） | 裸轴拔线已实测锁存 `0x0C` 且重连不自动重启 |
+| `SERVO_FAULT_ESTOP` | `Bit 10` (`0x400`) | 收到 `0x000` 全网急停广播（`cmd = 1`） | 裸轴已实测发 `0x081` EMCY (`0x0D`) 并不可绕过锁存 |
+| `SERVO_FAULT_CAN_BUS_OFF` | `Bit 11` (`0x800`) | `FDCAN1` 控制器 Bus-Off 离线 | 退避 `≥ 201 ms` 请求硬件恢复，恢复后维持故障锁存（总线 `0x0E`） |
+| `SERVO_FAULT_QUICK_STOP_TIMEOUT` | `Bit 12` (`0x1000`) | `QUICK_STOP` 超过 `501 ms` 未满足 `< 5 rpm` 停稳 | 保守禁止远程复位；总线映射 `0xFF`，`aux = 0x1000` |
+| `SERVO_FAULT_CAN_RF0L` | `Bit 13` (`0x2000`) | 联机态 `FDCAN1` RX FIFO0 硬件溢出丢帧 | 防止丢弃安全指令，禁止远程复位；总线映射 `0xFF`，`aux = 0x2000` |
+
+### 3.1 分级远程复位安全门禁
+
+- **硬故障掩码（禁止远程清除）**：`OCP_HW | ADC_ERR | CALIB_FAIL | INIT_FAIL | ENC_ERR`（以及未列入白名单的 `QUICK_STOP_TIMEOUT`、`CAN_RF0L`）。
+- **可恢复故障白名单**：`OVP | UVP | OCP_SW | OVERSPEED | CAN_WDG | ESTOP | CAN_BUS_OFF`。
+- **复位准入条件（缺一不可）**：母线电压连续 `5` 个慢环拍处于 `[19.0, 31.0] V`、三相电流幅值均 `< 0.5 A`、ADC 采样新鲜、总线非 Bus-Off、外部急停电平已由更新的 `0x000 SAFE_DISABLE` 解除；若编码器已播种或曾触发 `OVERSPEED`，还须满足测速新鲜、`|ω| < 20 rpm` 且未丢失多圈连续性（`!pos_continuity_lost`）。在 `PRIMASK` 临界区内比对 `fault_mask` 与 `fault_generation` 一致后才清障回到 `IDLE`。
+
+## 4. 旋转运行时的保护
+
+- **中断缺失**。旋转运行时，ADC 中断和主循环通过 DWT 检查中断间隔。有有效基准后，间隔达到 225 µs 即判 `ADC_ERR`。阈值是检测条件，实际响应还取决于下一次执行检查的时刻。ADC 配对缺失与整次中断缺失分开判定。旋转运行时，连续配对缺失累计到第 4 拍时封波并锁存 `ENC_ERR`。
+- **堵转冻结**。满足转矩和电流条件后，以 4000 个快环周期为基准检查净位移，200 ms 对应的最小位移为 273 计数。低电流窗口、再生夹零及方向可信度分别处理。具体判据见 [servo_enc.c](../firmware/servo/servo_enc.c)。
+- **再生限流**。旋转电流和速度模式在 20 kHz 下限制发电方向电流。母线达到 27 V 时介入，降至 26 V 及以下退出。启动首个有效样本高于 26 V 时保守介入。方向不可信且限流有效时，双向电流指令均夹零。速度模式按受限方向冻结斜坡。29 V 是减速试验的验收上限，32 V 是独立过压保护阈值。
+- **电流与速度限制**。速度模式 q 轴电流限幅最高 1.5 A，速度指令上限 2000 rpm。配置上限不代表实测范围。参数见 [board_cfg.h](../firmware/bsp/board_cfg.h)。
+
+[24 V 裸轴实测](test-log.md)覆盖速度阶跃、再生滞回和保护锁存。封波不能吸收机械能。手轮或其他惯性负载的制动、反转须先核算能量与母线吸能余量，再独立验证。

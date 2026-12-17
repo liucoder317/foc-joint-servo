@@ -4,6 +4,7 @@
 #include "foc_pi.h"
 #include "foc_encoder.h"
 #include "foc_speed_pi.h"
+#include "foc_pos.h"
 #include "foc_fra.h"
 #include "servo_openloop.h"
 
@@ -2084,6 +2085,257 @@ static void test_sincos_fast_precision_and_fallback(void)
     ASSERT_TRUE(isnan(sc_inf.cos_val));
 }
 
+static const FocPosCfg_t test_pos_cfg = {
+    .cpr = 4096U,
+    .kp = 10.0f,
+    .default_speed_rad_s = 600.0f * TEST_RPM_TO_RAD_S,
+    .max_speed_rad_s = 2000.0f * TEST_RPM_TO_RAD_S,
+    .accel_rad_s2 = 2000.0f * TEST_RPM_TO_RAD_S,
+};
+
+static void test_pos_anchor_multiturn_p_and_reentry(void)
+{
+    FocPos_t pos;
+    const int64_t anchor = (INT64_C(1) << 48) + 65535;
+    FocPosInput_t in = {.measured_counts = anchor, .target_counts = -12345, .dt_s = 0.001f};
+    ASSERT_TRUE(FOC_Pos_Init(&pos, &test_pos_cfg, anchor));
+    FocPosOut_t out = FOC_Pos_Step(&pos, &in);
+    ASSERT_TRUE(out.valid && pos.ref_counts == anchor);
+    ASSERT_FLOAT_NEAR(out.speed_reference_rad_s, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(pos.velocity_rad_s, 0.0f, 0.0f);
+
+    /* 等待新目标时保持进入点，跨 16 位边界的一格偏差不能被浮点舍入吞掉。 */
+    in.measured_counts++;
+    for (int i = 0; i < 50; ++i)
+    {
+        out = FOC_Pos_Step(&pos, &in);
+        ASSERT_TRUE(out.valid && pos.ref_counts == anchor);
+        ASSERT_FLOAT_NEAR(out.speed_reference_rad_s, -10.0f * TEST_TWO_PI / 4096.0f, 1e-7f);
+    }
+    in.has_target = true;
+    in.target_counts = anchor + 4096;
+    in.measured_counts = anchor;
+    out = FOC_Pos_Step(&pos, &in);
+    ASSERT_TRUE(out.valid && pos.velocity_rad_s > 0.0f);
+    ASSERT_FLOAT_NEAR(out.speed_reference_rad_s, 0.5f * test_pos_cfg.accel_rad_s2 * 1e-6f * 10.0f, 1e-7f);
+
+    ASSERT_TRUE(FOC_Pos_Init(&pos, &test_pos_cfg, -anchor));
+    in.has_target = false;
+    in.measured_counts = -anchor;
+    out = FOC_Pos_Step(&pos, &in);
+    ASSERT_TRUE(out.valid && pos.ref_counts == -anchor);
+    ASSERT_FLOAT_NEAR(pos.fraction_counts, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(pos.velocity_rad_s, 0.0f, 0.0f);
+    ASSERT_FLOAT_NEAR(out.speed_reference_rad_s, 0.0f, 0.0f);
+}
+
+static void test_pos_trapezoid_braking_and_short_moves(void)
+{
+    const int64_t base = -(INT64_C(1) << 50);
+    const int32_t moves[] = {1, -1, 8192, -8192, 40960, -40960};
+    const float scale = TEST_TWO_PI / 4096.0f; /* rad/格 */
+    for (size_t j = 0; j < sizeof(moves) / sizeof(moves[0]); ++j)
+    {
+        FocPos_t pos;
+        ASSERT_TRUE(FOC_Pos_Init(&pos, &test_pos_cfg, base));
+        FocPosInput_t in = {.measured_counts = base, .dt_s = 0.001f, .has_target = true,
+                            .target_counts = base + moves[j]};
+        const float sign = (moves[j] > 0) ? 1.0f : -1.0f;
+        float peak = 0.0f;
+        float distance = 0.0f;
+        float speed = 0.0f;
+        for (int i = 0; i < 1500; ++i)
+        {
+            const FocPosOut_t out = FOC_Pos_Step(&pos, &in);
+            const float next = sign * pos.velocity_rad_s;
+            const float travelled = sign * ((float)(pos.ref_counts - base) + pos.fraction_counts) * scale;
+            ASSERT_TRUE(out.valid && next >= 0.0f && next <= test_pos_cfg.default_speed_rad_s);
+            ASSERT_TRUE(fabsf(next - speed) <= test_pos_cfg.accel_rad_s2 * in.dt_s + 1e-5f);
+            ASSERT_TRUE(travelled >= distance && travelled <= fabsf((float)moves[j]) * scale);
+            ASSERT_TRUE(fabsf(out.speed_reference_rad_s) <= test_pos_cfg.default_speed_rad_s);
+            if ((speed == test_pos_cfg.default_speed_rad_s) && (next < speed))
+            {
+                /* 开始减速时，余程应落在理论刹车距离前一拍内。 */
+                const float remaining = fabsf((float)moves[j]) * scale - distance;
+                const float braking = speed * speed / (2.0f * test_pos_cfg.accel_rad_s2);
+                ASSERT_TRUE(remaining >= braking - 1e-5f && remaining <= braking + speed * in.dt_s + 1e-5f);
+            }
+            peak = fmaxf(peak, next);
+            speed = next;
+            distance = travelled;
+        }
+        ASSERT_TRUE(pos.ref_counts == in.target_counts && pos.fraction_counts == 0.0f && speed == 0.0f);
+        const float expected = sqrtf(fabsf((float)moves[j]) * scale * test_pos_cfg.accel_rad_s2);
+        ASSERT_FLOAT_NEAR(peak, fminf(expected, test_pos_cfg.default_speed_rad_s), test_pos_cfg.accel_rad_s2 * in.dt_s);
+    }
+}
+
+static void test_pos_reversal_and_dynamic_speed_cap(void)
+{
+    FocPos_t pos;
+    FocPosInput_t in = {.has_target = true, .target_counts = 400000, .dt_s = 0.001f,
+                        .max_speed_rad_s = 209.44f};
+    ASSERT_TRUE(FOC_Pos_Init(&pos, &test_pos_cfg, 0));
+    for (int i = 0; i < 1100; ++i)
+    {
+        ASSERT_TRUE(FOC_Pos_Step(&pos, &in).valid);
+    }
+    ASSERT_FLOAT_NEAR(pos.velocity_rad_s, test_pos_cfg.max_speed_rad_s, 0.0f);
+    /* 命令降限立即约束 P 输出，轨迹本身按加速度上限退坡。 */
+    in.max_speed_rad_s = 20.0f;
+    in.target_counts = -4096;
+    bool stopped = false;
+    bool reversed = false;
+    for (int i = 0; i < 14000; ++i)
+    {
+        const float before = pos.velocity_rad_s;
+        const FocPosOut_t out = FOC_Pos_Step(&pos, &in);
+        ASSERT_TRUE(out.valid && fabsf(out.speed_reference_rad_s) <= 20.0f);
+        ASSERT_TRUE(fabsf(pos.velocity_rad_s - before) <= test_pos_cfg.accel_rad_s2 * in.dt_s + 2e-5f);
+        if (i == 0)
+        {
+            ASSERT_FLOAT_NEAR(out.speed_reference_rad_s, 20.0f, 0.0f);
+            ASSERT_TRUE(pos.velocity_rad_s < before);
+        }
+        stopped |= (pos.velocity_rad_s == 0.0f);
+        if (pos.velocity_rad_s < 0.0f)
+        {
+            ASSERT_TRUE(stopped && pos.velocity_rad_s >= -20.0f);
+            reversed = true;
+        }
+    }
+    ASSERT_TRUE(reversed && pos.ref_counts == -4096 && pos.velocity_rad_s == 0.0f);
+    ASSERT_FLOAT_NEAR(FOC_Pos_Step(&pos, &in).speed_reference_rad_s, -20.0f, 0.0f);
+}
+
+static void test_pos_regen_hysteresis_and_pi_recovery(void)
+{
+    for (int dir = -1; dir <= 1; dir += 2)
+    {
+        FocPos_t pos;
+        FocSpeedPi_t pi;
+        FocRegenLimiter_t limiter;
+        ASSERT_TRUE(FOC_Pos_Init(&pos, &test_pos_cfg, 0));
+        ASSERT_TRUE(FOC_RegenLimiter_Init(&limiter, 27.0f, 26.0f, 50.0f * TEST_RPM_TO_RAD_S));
+        FOC_SpeedPi_Init(&pi, 0.01f, 0.15f);
+        FocPosInput_t in = {.has_target = true, .target_counts = dir * 8192, .dt_s = 0.001f};
+        for (int i = 0; i < 100; ++i)
+        {
+            ASSERT_TRUE(FOC_Pos_Step(&pos, &in).valid);
+        }
+        const FocPos_t before = pos;
+        in.target_counts = -dir * 8192;
+        in.measured_counts = pos.ref_counts;
+        pi.integral = -(float)dir * 0.5f;
+        for (int i = 0; i <= 20; ++i)
+        {
+            const float bus_v = (i == 0) ? 27.0f : ((i == 20) ? 26.0f : 26.5f);
+            const FocRegenLimiterOut_t fence = FOC_RegenLimiter_Step(&limiter, bus_v, before.velocity_rad_s,
+                                                                      -(float)dir, 1.5f);
+            ASSERT_TRUE(fence.valid && fence.regen_clamped == (i < 20));
+            in.forbid_negative_accel = (fence.iq_min == 0.0f);
+            in.forbid_positive_accel = (fence.iq_max == 0.0f);
+            const FocPosOut_t out = FOC_Pos_Step(&pos, &in);
+            ASSERT_TRUE(out.valid);
+            const FocSpeedPiOut_t current = FOC_SpeedPi_StepAsym(&pi, out.speed_reference_rad_s,
+                                        before.velocity_rad_s, in.dt_s, fence.iq_min, fence.iq_max);
+            ASSERT_TRUE(current.valid);
+            if (i < 20)
+            {
+                ASSERT_TRUE(pos.ref_counts == before.ref_counts && pos.fraction_counts == before.fraction_counts);
+                ASSERT_FLOAT_NEAR(pos.velocity_rad_s, before.velocity_rad_s, 0.0f);
+                ASSERT_TRUE(current.saturated && current.iq_effective == 0.0f && pi.integral == 0.0f);
+            }
+            else
+            {
+                ASSERT_FLOAT_NEAR(pos.velocity_rad_s, before.velocity_rad_s - (float)dir * test_pos_cfg.accel_rad_s2 * in.dt_s, 1e-5f);
+                ASSERT_TRUE(current.iq_effective * (float)dir < 0.0f && fabsf(current.iq_effective) < 0.3f);
+            }
+        }
+    }
+}
+
+static void test_pos_low_speed_window_limits_and_target_loss(void)
+{
+    FocPos_t pos;
+    const int64_t start = INT64_MAX - 16;
+    FocPosInput_t in = {.measured_counts = start, .target_counts = INT64_MAX, .has_target = true,
+                        .max_speed_rad_s = 0.1f, .dt_s = 0.00105f, .forbid_negative_accel = true};
+    ASSERT_TRUE(FOC_Pos_Init(&pos, &test_pos_cfg, start));
+    /* 正向驱动仍可用，按实际 21 拍快环窗口积分。 */
+    ASSERT_TRUE(FOC_Pos_Step(&pos, &in).valid);
+    ASSERT_FLOAT_NEAR(pos.velocity_rad_s, 0.1f, 0.0f);
+    ASSERT_FLOAT_NEAR(pos.fraction_counts, 0.05f * in.dt_s * 4096.0f / TEST_TWO_PI, 1e-7f);
+    const float fraction = pos.fraction_counts;
+    in.has_target = false;
+    ASSERT_TRUE(!FOC_Pos_Step(&pos, &in).valid);
+    ASSERT_FLOAT_NEAR(pos.fraction_counts, fraction, 0.0f);
+
+    /* 同一窗口两侧都禁止时，匀速段也不能继续走轨迹，实测反馈仍须生效。 */
+    in.has_target = true;
+    in.forbid_positive_accel = true;
+    in.measured_counts++;
+    const FocPosOut_t hold = FOC_Pos_Step(&pos, &in);
+    ASSERT_TRUE(hold.valid && hold.speed_reference_rad_s < 0.0f);
+    ASSERT_FLOAT_NEAR(pos.fraction_counts, fraction, 0.0f);
+    in.forbid_positive_accel = false;
+    in.forbid_negative_accel = false;
+    for (int i = 0; i < 260; ++i)
+    {
+        in.dt_s = ((i % 7) == 0) ? 0.00105f : 0.001f;
+        const FocPosOut_t out = FOC_Pos_Step(&pos, &in);
+        ASSERT_TRUE(out.valid && fabsf(out.speed_reference_rad_s) <= 0.1f);
+        ASSERT_TRUE(pos.velocity_rad_s >= 0.0f && pos.velocity_rad_s <= 0.1f);
+    }
+    ASSERT_TRUE(pos.ref_counts == INT64_MAX && pos.fraction_counts == 0.0f && pos.velocity_rad_s == 0.0f);
+}
+
+static void test_pos_invalid_inputs_preserve_state(void)
+{
+    FocPos_t pos = {0};
+    FocPosInput_t in = {.has_target = true, .target_counts = INT64_MAX, .dt_s = 0.001f};
+    ASSERT_TRUE(!FOC_Pos_Step(&pos, &in).valid);
+    ASSERT_TRUE(!FOC_Pos_Init(NULL, &test_pos_cfg, 0));
+    ASSERT_TRUE(FOC_Pos_Init(&pos, &test_pos_cfg, INT64_MIN));
+    in.measured_counts = INT64_MAX;
+    FocPosOut_t out = FOC_Pos_Step(&pos, &in);
+    ASSERT_TRUE(out.valid && pos.velocity_rad_s > 0.0f);
+    ASSERT_FLOAT_NEAR(out.speed_reference_rad_s, -test_pos_cfg.default_speed_rad_s, 0.0f);
+    const FocPos_t before = pos;
+    ASSERT_TRUE(!FOC_Pos_Step(NULL, &in).valid);
+    ASSERT_TRUE(!FOC_Pos_Step(&pos, NULL).valid);
+    in.dt_s = FLT_MAX;
+    ASSERT_TRUE(!FOC_Pos_Step(&pos, &in).valid);
+    in.dt_s = 0.0f;
+    ASSERT_TRUE(!FOC_Pos_Step(&pos, &in).valid);
+    in.dt_s = NAN;
+    ASSERT_TRUE(!FOC_Pos_Step(&pos, &in).valid);
+    in.dt_s = 0.001f;
+    in.max_speed_rad_s = -1.0f;
+    ASSERT_TRUE(!FOC_Pos_Step(&pos, &in).valid);
+    in.max_speed_rad_s = INFINITY;
+    out = FOC_Pos_Step(&pos, &in);
+    ASSERT_TRUE(!out.valid && out.speed_reference_rad_s == 0.0f);
+    ASSERT_TRUE(pos.ref_counts == before.ref_counts && pos.fraction_counts == before.fraction_counts &&
+                pos.velocity_rad_s == before.velocity_rad_s);
+    /* 在整数边界反向时若惯性会使参考越界，则拒绝整拍，不能截断或回绕。 */
+    ASSERT_TRUE(FOC_Pos_Init(&pos, &test_pos_cfg, INT64_MAX - 1));
+    pos.velocity_rad_s = 10.0f;
+    in.max_speed_rad_s = 0.0f;
+    in.target_counts = INT64_MIN;
+    ASSERT_TRUE(!FOC_Pos_Step(&pos, &in).valid);
+    ASSERT_TRUE(pos.ref_counts == INT64_MAX - 1 && pos.velocity_rad_s == 10.0f);
+    FocPosCfg_t cfg = test_pos_cfg;
+    cfg.cpr = 0U;
+    ASSERT_TRUE(!FOC_Pos_Init(&pos, &cfg, 0) && !pos.initialized);
+    cfg = test_pos_cfg;
+    cfg.kp = NAN;
+    ASSERT_TRUE(!FOC_Pos_Init(&pos, &cfg, 0));
+    cfg = test_pos_cfg;
+    cfg.accel_rad_s2 = 0.0f;
+    ASSERT_TRUE(!FOC_Pos_Init(&pos, &cfg, 0));
+}
+
 int main(int argc, char **argv)
 {
     RUN_TEST(test_clarke_known_points);
@@ -2119,6 +2371,12 @@ int main(int argc, char **argv)
     RUN_TEST(test_speed_pi_asym_projection_freeze_zero_lock_and_guards);
     RUN_TEST(test_speed_ramp_directions_zero_dt_overflow_and_guards);
     RUN_TEST(test_regen_limiter_hysteresis_bidirectional_deadband_and_guards);
+    RUN_TEST(test_pos_anchor_multiturn_p_and_reentry);
+    RUN_TEST(test_pos_trapezoid_braking_and_short_moves);
+    RUN_TEST(test_pos_reversal_and_dynamic_speed_cap);
+    RUN_TEST(test_pos_regen_hysteresis_and_pi_recovery);
+    RUN_TEST(test_pos_low_speed_window_limits_and_target_loss);
+    RUN_TEST(test_pos_invalid_inputs_preserve_state);
     RUN_TEST(test_encoder_pow2_fastpath_and_general_bounds);
     RUN_TEST(test_sincos_fast_precision_and_fallback);
 

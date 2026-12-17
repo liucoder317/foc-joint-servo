@@ -20,6 +20,8 @@ typedef struct
     float elec_angle_rad;
     float speed_raw_rpm;
     float speed_rpm;
+    int64_t total_counts;     /* 多圈实测位置，格 */
+    bool pos_continuity_lost; /* 长断档锁存，重启前不可用于位置控制 */
 } ServoEncTelemetry_t;
 
 /* 仅初始化编码器外设与模块状态（不跑 15 ms 种子，不阻断 VF/STATIC_VEC/CURR_LOCK） */
@@ -42,7 +44,12 @@ void Servo_Enc_ResetProtections(void);
 /* 冷启动就绪首拍由 20 kHz ISR 调用：同步测速位置基准 last_speed_counts = total_counts */
 void Servo_Enc_SyncSpeedBaseline(void);
 
-/* IDLE/非旋转态长断档恢复调用：重锚当前 ABZ 位置与测速基准，避免滑行超 64 格误锁 ENC_ERR */
+/* 在 ADC 中断或屏蔽快环的临界区读多圈位置（格）与测速有效性。 */
+int64_t Servo_Enc_GetTotalCounts(void);
+bool Servo_Enc_IsSpeedValid(void);
+bool Servo_Enc_IsContinuityLost(void);
+
+/* 长断档后标记多圈不连续，仅恢复相位与测速供非位置模式使用。 */
 void Servo_Enc_ResyncAfterIdleGap(void);
 
 /* M4.3 20 kHz 软 M/T 热路径：带真实跨拍 dt_ticks、方向 6 拍过期撤信与反向冲突锁存 */

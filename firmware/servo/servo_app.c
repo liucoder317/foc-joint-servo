@@ -5,6 +5,7 @@
 #include "bsp_uart.h"
 #include "foc_fra.h"
 #include "foc_pi.h"
+#include "foc_pos.h"
 #include "foc_speed_pi.h"
 #include "foc_svpwm.h"
 #include "foc_transform.h"
@@ -13,6 +14,10 @@
 #include "servo_openloop.h"
 #include "servo_scope.h"
 #include "servo_zero_cal.h"
+#if defined(SERVO_CAN_ENABLED) && SERVO_CAN_ENABLED
+#include "bsp_can.h"
+#include "servo_can.h"
+#endif
 
 #include <math.h>
 #include <stdbool.h>
@@ -67,6 +72,27 @@ typedef struct
     float speed_accel_rpm_s;
 } ServoCmdSnapshot_t;
 
+/* 位置目标单独双缓冲，只有写完 CCR 后的慢环需要搬运 64 位目标。 */
+typedef struct
+{
+    int64_t target_counts;   /* 多圈目标，格 */
+    float max_speed_rad_s;   /* 指令限速，rad/s */
+    uint32_t enable_gen;     /* 所属使能代次 */
+    uint32_t fault_gen;      /* 发布时故障代次 */
+    uint8_t seq;             /* 本代最后接收的滚码 */
+} ServoPosTarget_t;
+
+static ServoPosTarget_t s_pos_targets[2];
+static volatile uint8_t s_pos_active_idx; /* 主循环翻牌，慢环只读 */
+static FocPos_t s_pos;                    /* 使能时锚定，运行中由慢环独占 */
+static uint32_t s_last_pos_cmd_ms;        /* 合法运动指令时间，ms */
+static uint32_t s_last_bus_rx_ms;         /* 联机会话最后通信时间，ms */
+static uint32_t s_qstop_enter_ms;         /* 快停起点，ms */
+static uint32_t s_still_since_ms;         /* 连续停稳起点，ms */
+static volatile bool s_still_pending;     /* 慢环任一超限窗立即撤销停稳计时 */
+static uint8_t s_reset_vbus_ticks;        /* 故障后连续安全慢环拍数 */
+static uint32_t s_reset_generation;       /* 安全窗口对应的锁存代次 */
+
 ServoTelemetry_t g_servo;
 
 static ServoOpenLoop_t s_openloop;
@@ -105,9 +131,9 @@ static char s_fra_line_buf[SERVO_FRA_LINE_BUF_SIZE];
 static uint32_t s_speed_ticks = 0U;
 static bool s_isr_enc_was_ready = false;
 /* 编码器有效采样时基独立于运行看门狗，停机滑行期间仍连续跟踪。 */
-static uint32_t s_enc_last_dwt = 0U;
-static bool s_enc_dwt_valid = false;
-static uint32_t s_enc_gap_ticks = 0U;  /* 编码器就绪后距上次成功 StepFastDt 的累计缺拍（含 IDLE 与 RUNNING） */
+static volatile uint32_t s_enc_last_dwt = 0U;
+static volatile bool s_enc_dwt_valid = false;
+static volatile uint32_t s_enc_gap_ticks = 0U;  /* 编码器就绪后距上次成功 StepFastDt 的累计缺拍（含 IDLE 与 RUNNING） */
 static uint32_t s_rot_miss_ticks = 0U; /* 旋转运行态连续配对 miss 拍数，第 4 拍当场封波锁 ENC_ERR */
 static uint32_t s_isr_tick_seq = 0U;
 static volatile bool s_irq_dwt_valid = false;
@@ -182,6 +208,25 @@ static SERVO_APP_ALWAYS_INLINE bool regen_fence_clamps(float iq_request, float i
            (((s_win_regen_forbid_mask & SERVO_REGEN_FORBID_POS) != 0U) && (iq_sym > 0.0f));
 }
 
+static SERVO_APP_ALWAYS_INLINE bool speed_loop_mode(uint8_t mode)
+{
+    return (mode == SERVO_MODE_SPEED) || (mode == SERVO_MODE_POSITION);
+}
+
+static SERVO_APP_ALWAYS_INLINE bool drive_active(void)
+{
+    const ServoState_t state = g_servo.state;
+    return (state == SERVO_STATE_RUNNING) || (state == SERVO_STATE_QUICK_STOP);
+}
+
+/* 调用者屏蔽快环。有效测速窗之外，还要求最后一次成功配对采样未过期。 */
+static bool feedback_fresh_locked(void)
+{
+    return Servo_Enc_IsReady() && Servo_Enc_IsSpeedValid() && s_enc_dwt_valid &&
+           (s_enc_gap_ticks == 0U) &&
+           ((BSP_Encoder_GetCycles() - s_enc_last_dwt) < BOARD_ENC_MT_MAX_DT_TICKS * BOARD_PWM_PERIOD_CYCLES);
+}
+
 static void sync_fault_telemetry(void)
 {
     /* 与优先级 0 TIM1 Break 共享故障镜像，用极短全中断原子区防止旧值覆写 Break 新锁存的故障 */
@@ -192,6 +237,13 @@ static void sync_fault_telemetry(void)
     g_servo.first_fault = first;
     if (mask != SERVO_FAULT_NONE)
     {
+        if ((mask & SERVO_FAULT_HARD_MASK) != 0U)
+        {
+            g_servo.feedback_fresh = false;
+        }
+        g_servo.has_valid_seq = false;
+        g_servo.can_session_active = false;
+        s_still_pending = false;
         g_servo.state = SERVO_STATE_FAULT;
     }
     BSP_Power_ExitFaultCritical(primask);
@@ -202,6 +254,11 @@ static void sync_enc_telemetry(void)
     static ServoEncTelemetry_t s_enc_tel_tmp;
     Servo_Enc_GetTelemetry(&s_enc_tel_tmp);
     g_servo.enc_init_ok = s_enc_tel_tmp.init_ok;
+    g_servo.enc_total_counts = s_enc_tel_tmp.total_counts;
+    g_servo.pos_continuity_lost = s_enc_tel_tmp.pos_continuity_lost;
+    const uint32_t basepri = BSP_Power_EnterCritical();
+    g_servo.feedback_fresh = feedback_fresh_locked();
+    BSP_Power_ExitCritical(basepri);
     g_servo.enc_ready = s_enc_tel_tmp.ready;
     g_servo.enc_abz_cnt = s_enc_tel_tmp.abz_cnt;
     g_servo.enc_z_pin = s_enc_tel_tmp.z_pin;
@@ -502,13 +559,13 @@ static SERVO_APP_SLOW_FUNC void handle_pair_miss_cold(bool rot_running_pre)
 /* 1 kHz 慢环前半段：软 M/T 测速与保护（与后半段速度 PI 串行分帧，避免同时叠压栈帧，留置 Flash） */
 static SERVO_APP_SLOW_FUNC bool run_1khz_enc_prot_slow(uint32_t win_ticks)
 {
-    const bool running_ok = (g_servo.state == SERVO_STATE_RUNNING) &&
+    const bool running_ok = drive_active() &&
                             !Servo_Fault_HasAny() && (s_cmd_reset_req == 0U);
     const uint8_t mode_1k = s_accepted_drive_mode;
     const bool rot_on = running_ok &&
                         ((mode_1k == (uint8_t)SERVO_MODE_CURR_ROT) ||
-                         (mode_1k == (uint8_t)SERVO_MODE_SPEED));
-    const float os_rpm = (mode_1k == (uint8_t)SERVO_MODE_SPEED)
+                         speed_loop_mode(mode_1k));
+    const float os_rpm = speed_loop_mode(mode_1k)
                              ? BOARD_M43_OVERSPEED_RPM
                              : BOARD_M42_OVERSPEED_RPM;
     const bool regen_zero_forced = s_win_fence_valid &&
@@ -533,7 +590,47 @@ static SERVO_APP_SLOW_FUNC bool run_1khz_enc_prot_slow(uint32_t win_ticks)
         sync_fault_telemetry();
         return false;
     }
+    if ((g_servo.state == SERVO_STATE_QUICK_STOP) &&
+        !(fabsf(Servo_Enc_GetSpeedRadS()) < BOARD_QSTOP_STILL_RPM * SERVO_RPM_TO_RAD_S))
+    {
+        s_still_pending = false;
+    }
     return rot_on;
+}
+
+/* 写完三路 CCR 后读取本代快照，位置 P 输出直接进入速度 PI，不再叠加速度斜坡。 */
+static SERVO_APP_SLOW_FUNC bool run_position_slow(float dt_s)
+{
+    const uint8_t idx = s_pos_active_idx;
+    BSP_Power_MemoryBarrier();
+    const ServoPosTarget_t *target = &s_pos_targets[idx];
+    const bool valid = g_servo.has_valid_seq && (target->enable_gen == s_enable_gen) &&
+                       (target->fault_gen == s_fault_gen);
+    /* 仅 ADC 慢环使用，静态缓存避免与位置规划器的临时状态叠压主栈。 */
+    static FocPosInput_t in;
+    in = (FocPosInput_t){
+        .measured_counts = Servo_Enc_GetTotalCounts(),
+        .target_counts = valid ? target->target_counts : 0,
+        .max_speed_rad_s = valid ? target->max_speed_rad_s : 0.0f,
+        .dt_s = dt_s,
+        .has_target = valid,
+        .forbid_negative_accel = (s_win_regen_forbid_mask & SERVO_REGEN_FORBID_NEG) != 0U,
+        .forbid_positive_accel = (s_win_regen_forbid_mask & SERVO_REGEN_FORBID_POS) != 0U
+    };
+    const FocPosOut_t out = FOC_Pos_Step(&s_pos, &in);
+    if (!out.valid)
+    {
+        if (!Servo_Fault_HasAny())
+        {
+            Servo_Fault_Latch(SERVO_FAULT_INIT_FAIL);
+        }
+        s_cmd_reset_req = 1U;
+        sync_fault_telemetry();
+        return false;
+    }
+    g_servo.pos_ref_counts = s_pos.ref_counts;
+    s_speed_ramp_rad_s = out.speed_reference_rad_s;
+    return true;
 }
 
 /* 1 kHz 慢环后半段：速度斜坡、非对称速度 PI 与下一窗安全围栏重置（留置 Flash） */
@@ -549,7 +646,7 @@ static SERVO_APP_SLOW_FUNC bool run_1khz_speed_ctrl_slow(uint32_t win_ticks,
 
     g_servo.regen_dir_state = fresh_dir;
 
-    if ((mode_1k == (uint8_t)SERVO_MODE_SPEED) && cmd_loaded)
+    if (speed_loop_mode(mode_1k) && cmd_loaded)
     {
         bool step_triggered_now = false;
         if (s_speed_step_armed)
@@ -565,32 +662,33 @@ static SERVO_APP_SLOW_FUNC bool run_1khz_speed_ctrl_slow(uint32_t win_ticks,
             }
         }
 
-        const float target_rpm = s_speed_step_override ? s_speed_step_target_rpm : s_isr_cmd_snap.speed_ref_rpm;
-        const float target_rad_s = clamp_finite_range(target_rpm,
-                                                      -BOARD_M43_SPEED_MAX_RPM,
-                                                      BOARD_M43_SPEED_MAX_RPM,
-                                                      0.0f) *
-                                   SERVO_RPM_TO_RAD_S;
-        const float accel_rad_s2 = s_isr_cmd_snap.speed_accel_rpm_s * SERVO_RPM_TO_RAD_S;
-
-        /* 斜坡冻结跟随本慢窗内再生围栏约束（不以末拍滞回状态为准，防前 19 拍高压末拍降压偷跑） */
-        const bool ramp_freeze = s_win_regen_restricted &&
-                                 (((s_win_iq_min >= 0.0f) && (target_rad_s < s_speed_ramp_rad_s)) ||
-                                  ((s_win_iq_max <= 0.0f) && (target_rad_s > s_speed_ramp_rad_s)));
-        if (!ramp_freeze)
+        const bool stopping = g_servo.state == SERVO_STATE_QUICK_STOP;
+        if (stopping || (mode_1k == SERVO_MODE_SPEED))
         {
-            (void)FOC_SpeedRamp_Step(&s_speed_ramp_rad_s, target_rad_s, accel_rad_s2, dt_s);
+            const float speed_rpm = s_speed_step_override ? s_speed_step_target_rpm : s_isr_cmd_snap.speed_ref_rpm;
+            const float target_rad_s = stopping ? 0.0f : SERVO_RPM_TO_RAD_S *
+                clamp_finite_range(speed_rpm, -BOARD_M43_SPEED_MAX_RPM, BOARD_M43_SPEED_MAX_RPM, 0.0f);
+            const float accel_rpm_s = stopping ? BOARD_QSTOP_DECEL_RPM_S : s_isr_cmd_snap.speed_accel_rpm_s;
+            /* 再生限制取整个慢窗的交集，末拍退出滞回也不能提前放行。 */
+            const bool ramp_freeze = s_win_regen_restricted &&
+                                     (((s_win_iq_min >= 0.0f) && (target_rad_s < s_speed_ramp_rad_s)) ||
+                                      ((s_win_iq_max <= 0.0f) && (target_rad_s > s_speed_ramp_rad_s)));
+            if (!ramp_freeze)
+            {
+                (void)FOC_SpeedRamp_Step(&s_speed_ramp_rad_s, target_rad_s, accel_rpm_s * SERVO_RPM_TO_RAD_S, dt_s);
+            }
         }
 
         s_speed_pi.kp = s_isr_cmd_snap.speed_kp;
         s_speed_pi.ki = s_isr_cmd_snap.speed_ki;
         const float speed_meas_rad_s = Servo_Enc_GetSpeedRadS();
+        /* 快停期间仅允许与实测速率相反的转矩，自然滑行快于斜坡时不可反向追速。 */
+        const float iq_min = (stopping && (speed_meas_rad_s <= 0.0f)) ? 0.0f : s_win_iq_min;
+        const float iq_max = (stopping && (speed_meas_rad_s >= 0.0f)) ? 0.0f : s_win_iq_max;
         const FocSpeedPiOut_t sp_out = FOC_SpeedPi_StepAsym(&s_speed_pi,
                                                             s_speed_ramp_rad_s,
                                                             speed_meas_rad_s,
-                                                            dt_s,
-                                                            s_win_iq_min,
-                                                            s_win_iq_max);
+                                                            dt_s, iq_min, iq_max);
 
         uint32_t primask = BSP_Power_EnterFaultCritical();
         const bool published = !Servo_Fault_HasAny() && (s_cmd_reset_req == 0U) &&
@@ -662,6 +760,9 @@ static void reset_control_state_main_only(bool allow_clear_reset_req)
     uint32_t brk_before = g_servo.brk_irq_cnt;
     uint32_t basepri = BSP_Power_EnterCritical();
 
+    g_servo.has_valid_seq = false;
+    g_servo.pos_ref_counts = 0;
+    s_still_pending = false;
     g_servo.vf_vq_cmd = 0.0f;
     g_servo.static_vd_cmd = 0.0f;
     g_servo.id_ref_cmd = 0.0f;
@@ -795,10 +896,20 @@ static void stop_pwm_safe(void)
     reset_control_state_main_only(true);
 }
 
-/* 统一安全开波序列：校准/命令/复位请求/零位与按需冷启动门禁 -> 预检 -> 50% UEV -> 临界区复核并置 MOE=1 */
-static bool try_enable_pwm_stage(void)
+/* 主循环出队后仍可能收到急停，开波与复位原子提交前再查一次。 */
+static bool can_safety_pending(void)
 {
-    if (Servo_Fault_HasAny() || !s_calib_done || (g_servo.pwm_enable_cmd == 0U) ||
+#if defined(SERVO_CAN_ENABLED) && SERVO_CAN_ENABLED
+    return BSP_Can_HasPendingSafety();
+#else
+    return false;
+#endif
+}
+
+/* 统一安全开波序列：校准/命令/复位请求/零位与按需冷启动门禁 -> 预检 -> 50% UEV -> 临界区复核并置 MOE=1 */
+static bool try_enable_pwm_stage(bool remote)
+{
+    if (Servo_Fault_HasAny() || !s_calib_done || (!remote && (g_servo.pwm_enable_cmd == 0U)) ||
         (s_cmd_reset_req != 0U) || (Servo_Scope_GetState() == SCOPE_EXPORTING) || s_fra_exporting ||
         (s_zcal_owns_cmd && (!s_zcal_allow_enable || s_zcal_force_off || s_zcal_manual_stopped)))
     {
@@ -810,14 +921,18 @@ static bool try_enable_pwm_stage(void)
     }
 
     const uint8_t req_mode = s_zcal_owns_cmd ? (uint8_t)SERVO_MODE_STATIC_VEC : g_servo.drive_mode;
-    if (req_mode > (uint8_t)SERVO_MODE_SPEED)
+    if (remote ? (req_mode != SERVO_MODE_POSITION) : (req_mode > SERVO_MODE_SPEED))
     {
         g_servo.pwm_enable_cmd = 0U;
         return false;
     }
 
-    /* 按需编码器门禁（CURR_ROT 与 SERVO_MODE_SPEED 均校验零位有效与执行 15 ms 冷启动种子） */
-    if ((req_mode == (uint8_t)SERVO_MODE_CURR_ROT) || (req_mode == (uint8_t)SERVO_MODE_SPEED))
+    /* 远程位置模式已在切换时完成种子，禁止失去连续性后再播种。 */
+    if (remote && (!Servo_Enc_IsReady() || Servo_Enc_IsContinuityLost()))
+    {
+        return false;
+    }
+    if ((req_mode == SERVO_MODE_CURR_ROT) || speed_loop_mode(req_mode))
     {
         if (!Servo_Enc_IsZeroValid())
         {
@@ -872,8 +987,20 @@ static bool try_enable_pwm_stage(void)
 
     /* 外层用 BASEPRI 屏蔽快环(优先级 >= 1)，仅写 MOE 瞬间与终检提交用极短 PRIMASK */
     uint32_t basepri = BSP_Power_EnterCritical();
+    if (remote)
+    {
+        static const FocPosCfg_t cfg = {
+            .cpr = BOARD_ENC_CPR, .kp = BOARD_POS_KP,
+            .default_speed_rad_s = BOARD_POS_DEFAULT_RPM * SERVO_RPM_TO_RAD_S,
+            .max_speed_rad_s = BOARD_M43_SPEED_MAX_RPM * SERVO_RPM_TO_RAD_S,
+            .accel_rad_s2 = ((BOARD_POS_ACCEL_RPM_S < BOARD_M43_ACCEL_MAX_RPM_S)
+                                 ? BOARD_POS_ACCEL_RPM_S : BOARD_M43_ACCEL_MAX_RPM_S) * SERVO_RPM_TO_RAD_S
+        };
+        cancelled = !Servo_Enc_IsReady() || !Servo_Enc_IsZeroValid() || Servo_Enc_IsContinuityLost() ||
+                    !FOC_Pos_Init(&s_pos, &cfg, Servo_Enc_GetTotalCounts());
+    }
     uint32_t primask = BSP_Power_EnterFaultCritical();
-    if (Servo_Fault_HasAny() || (s_cmd_reset_req != 0U))
+    if (cancelled || Servo_Fault_HasAny() || (s_cmd_reset_req != 0U) || can_safety_pending())
     {
         BSP_Power_EmergencyDisablePwm();
         if (Servo_Fault_HasAny())
@@ -882,7 +1009,7 @@ static bool try_enable_pwm_stage(void)
         }
         cancelled = true;
     }
-    else if (g_servo.pwm_enable_cmd == 0U)
+    else if (remote ? (g_servo.pwm_enable_cmd != 0U) : (g_servo.pwm_enable_cmd == 0U))
     {
         BSP_Power_EmergencyDisablePwm();
         cancelled = true;
@@ -905,7 +1032,7 @@ static bool try_enable_pwm_stage(void)
         {
             /* 第 2 段极短 PRIMASK 终检提交：锁存 accepted_drive_mode，杜绝运行期热切模式 */
             primask = BSP_Power_EnterFaultCritical();
-            if (Servo_Fault_HasAny() || (s_cmd_reset_req != 0U))
+            if (Servo_Fault_HasAny() || (s_cmd_reset_req != 0U) || can_safety_pending())
             {
                 BSP_Power_EmergencyDisablePwm();
                 if (Servo_Fault_HasAny())
@@ -932,7 +1059,14 @@ static bool try_enable_pwm_stage(void)
                 s_win_fence_valid = false;
                 s_win_regen_restricted = false;
                 s_win_regen_forbid_mask = 0U;
-                if ((req_mode == (uint8_t)SERVO_MODE_CURR_ROT) || (req_mode == (uint8_t)SERVO_MODE_SPEED))
+                if (remote)
+                {
+                    s_last_pos_cmd_ms = BSP_Power_GetTickMs();
+                    s_last_bus_rx_ms = s_last_pos_cmd_ms;
+                    g_servo.can_session_active = true;
+                    g_servo.pos_ref_counts = s_pos.ref_counts;
+                }
+                if ((req_mode == SERVO_MODE_CURR_ROT) || speed_loop_mode(req_mode))
                 {
                     s_last_irq_dwt = BSP_Encoder_GetCycles();
                     s_irq_dwt_valid = true;
@@ -1104,6 +1238,16 @@ SERVO_APP_NOINLINE void Servo_App_Init(void)
     s_win_fence_valid = false;
     s_win_regen_restricted = false;
     s_win_regen_forbid_mask = 0U;
+    s_reset_vbus_ticks = 0U;
+    s_reset_generation = 0U;
+    g_servo.can_session_active = false;
+    g_servo.has_valid_seq = false;
+    g_servo.feedback_fresh = false;
+    g_servo.pos_continuity_lost = false;
+    g_servo.enc_total_counts = 0;
+    g_servo.pos_ref_counts = 0;
+    s_pos_active_idx = 0U;
+    s_still_pending = false;
     s_enable_gen = 0U;
     s_fault_gen = 0U;
     s_running_gen = 0U;
@@ -1212,6 +1356,14 @@ SERVO_APP_NOINLINE void Servo_App_Init(void)
         }
     }
 
+#if defined(SERVO_CAN_ENABLED) && SERVO_CAN_ENABLED
+    /* 封波期间启动总线，控制器失败沿用不可远程复位的初始化故障。 */
+    if (!BSP_Can_Init())
+    {
+        Servo_Fault_Latch(SERVO_FAULT_INIT_FAIL);
+    }
+#endif
+
     /* 4. 确认有新鲜有效采样且母线电压在安全范围内；上电默认进入封波 IDLE，待命令显式开波 */
     if (!Servo_Fault_HasAny() && precheck_adc_and_vbus())
     {
@@ -1225,6 +1377,9 @@ SERVO_APP_NOINLINE void Servo_App_Init(void)
 
     s_tick_led = BSP_Power_GetTickMs();
     s_tick_1ms = s_tick_led;
+#if defined(SERVO_CAN_ENABLED) && SERVO_CAN_ENABLED
+    Servo_Can_Init(s_tick_1ms);
+#endif
     s_last_adc_irq_cnt = g_servo.adc_irq_cnt;
     update_stack_watermark();
 }
@@ -1280,8 +1435,8 @@ void Servo_App_OnAdcIrq(void)
 
     const uint8_t active_mode = s_accepted_drive_mode;
     const bool is_rot_mode = (active_mode == (uint8_t)SERVO_MODE_CURR_ROT) ||
-                             (active_mode == (uint8_t)SERVO_MODE_SPEED);
-    const bool rot_running_pre = s_calib_done && (g_servo.state == SERVO_STATE_RUNNING) &&
+                             speed_loop_mode(active_mode);
+    const bool rot_running_pre = s_calib_done && drive_active() &&
                                  !Servo_Fault_HasAny() && (s_cmd_reset_req == 0U) && is_rot_mode;
 
     /* 整 IRQ 缺失与短缺拍（1~3 拍）独立硬件 DWT 时间证据：>=225 us 立即封波，[75,225) us 补记真实缺拍并撤方向信任 */
@@ -1402,7 +1557,7 @@ void Servo_App_OnAdcIrq(void)
     }
 
     /* 编码器已就绪时每拍在 20 kHz 做单拍跳变校验、软 M/T 边沿记账与方向过期/冲突撤信 */
-    if (!Servo_Fault_HasAny())
+    if ((Servo_Fault_GetMask() & SERVO_FAULT_HARD_MASK) == 0U)
     {
         uint32_t enc_dt_ticks = s_isr_enc_was_ready ? (enc_gap_before + 1U) : 1U;
         bool idle_large_gap = false;
@@ -1489,7 +1644,7 @@ void Servo_App_OnAdcIrq(void)
     {
         handle_fault_or_reset_cold();
     }
-    else if (s_calib_done && (g_servo.state == SERVO_STATE_RUNNING))
+    else if (s_calib_done && drive_active())
     {
         /* 每拍只读一次活动双缓冲快照到 ISR 私有静存（省 128 B 栈），全程只认 IDLE->RUNNING 锁存模式 */
         const uint8_t cmd_idx = s_cmd_active_idx;
@@ -1636,7 +1791,7 @@ void Servo_App_OnAdcIrq(void)
             }
             g_servo.vf_theta_e = 0.0f;
         }
-        else if ((mode == (uint8_t)SERVO_MODE_CURR_ROT) || (mode == (uint8_t)SERVO_MODE_SPEED))
+        else if ((mode == SERVO_MODE_CURR_ROT) || speed_loop_mode(mode))
         {
             /* M4.2/M4.3 有感旋转电流/速度闭环：本拍仅调用一次 FOC_SinCos(theta_e)，同时服务 Park/反 Park/旋转死区补偿 */
             const float theta_e = Servo_Enc_GetElecAngle();
@@ -1648,7 +1803,7 @@ void Servo_App_OnAdcIrq(void)
             g_servo.iq_meas = i_measured.q;
 
             /* 2. 计算基础电流幅值限幅与本拍再生安全围栏（20 kHz 只收窄不放宽，1 kHz 干净结算后才放宽） */
-            const float iq_lim = (mode == (uint8_t)SERVO_MODE_SPEED)
+            const float iq_lim = speed_loop_mode(mode)
                                      ? clamp_finite_range(cmd->iq_limit_a,
                                                           0.0f,
                                                           (BOARD_M43_IQ_LIMIT_A < BOARD_I_CMD_MAX_A)
@@ -1703,7 +1858,7 @@ void Servo_App_OnAdcIrq(void)
             }
 
             float iq_ref = 0.0f;
-            if (mode == (uint8_t)SERVO_MODE_SPEED)
+            if (speed_loop_mode(mode))
             {
                 /* 核对使能代际：Break 或故障作废后绝不消费旧代 held 指令 */
                 const bool gen_ok = (s_running_gen == s_enable_gen) && (s_running_fault_gen == s_fault_gen);
@@ -1912,12 +2067,19 @@ void Servo_App_OnAdcIrq(void)
         s_isr_scope_frame.id_ref = id_ref_used;
     }
 
-    /* 1 kHz 软 M/T 测速、固定窗净位移堵转、速度 PI 与安全解限：放在写 CCR 与测时之后，串行分帧留置 Flash */
+    /* 1 kHz 测速与保护、位置外环、速度 PI 依次执行，避免栈帧嵌套。 */
     if (s_speed_ticks >= SERVO_SPEED_DIV_TICKS)
     {
         const uint32_t win_ticks = s_speed_ticks;
         s_speed_ticks = 0U;
-        if (run_1khz_enc_prot_slow(win_ticks))
+        bool control_ok = ((Servo_Fault_GetMask() & SERVO_FAULT_HARD_MASK) == 0U) &&
+                          run_1khz_enc_prot_slow(win_ticks);
+        if (control_ok && (s_accepted_drive_mode == SERVO_MODE_POSITION) &&
+            (g_servo.state == SERVO_STATE_RUNNING))
+        {
+            control_ok = cmd_loaded && run_position_slow((float)win_ticks * BOARD_PWM_TS_S);
+        }
+        if (control_ok && !Servo_Fault_HasAny())
         {
             bool slow_regen_clamped = false;
             step_consumed_this_tick = run_1khz_speed_ctrl_slow(win_ticks, cmd_loaded, &slow_regen_clamped);
@@ -1996,6 +2158,23 @@ static void servo_step_1ms(void)
     if (Servo_Fault_HasAny())
     {
         s_cmd_reset_req = 1U;
+    }
+
+    /* 仅计故障后连续、不同的有效慢环样本，不能重复计入停摆前的母线值。 */
+    const uint32_t generation = Servo_Fault_GetGeneration();
+    if (generation != s_reset_generation)
+    {
+        s_reset_generation = generation;
+        s_reset_vbus_ticks = 0U;
+    }
+    if (!Servo_Fault_HasAny() || (s_adc_stall_cnt != 0U) ||
+        !(v_now >= BOARD_RESET_VBUS_MIN_V && v_now <= BOARD_RESET_VBUS_MAX_V))
+    {
+        s_reset_vbus_ticks = 0U;
+    }
+    else if (s_reset_vbus_ticks < BOARD_RESET_VBUS_TICKS)
+    {
+        s_reset_vbus_ticks++;
     }
 
     /* 3. 同步故障、录波、编码器与栈水位遥测 */
@@ -2233,12 +2412,281 @@ static bool poll_fra_export(bool *out_finished)
     return true;
 }
 
+static bool remote_idle_available(void)
+{
+    const ServoScopeState_t scope = Servo_Scope_GetState();
+    return (g_servo.state == SERVO_STATE_IDLE) && !BSP_Power_IsMoeEnabled() &&
+           !Servo_Fault_HasAny() && (s_cmd_reset_req == 0U) && !s_zcal_owns_cmd &&
+           !s_fra_active && !s_fra_exporting && !s_fra_abort_req && !s_fra_done_clear_req &&
+           (scope != SCOPE_EXPORTING) && (scope != SCOPE_ARMED) && (scope != SCOPE_RECORDING) &&
+           (g_servo.pwm_enable_cmd == 0U) && (g_servo.zero_cal_cmd == 0U) &&
+           (g_servo.fra_cmd == 0U) && (g_servo.scope_cmd == 0U) &&
+           (g_servo.step_trigger_cmd == 0U) && (g_servo.speed_step_trigger_cmd == 0U);
+}
+
+bool Servo_App_SetMode(ServoDriveMode_t mode)
+{
+    if (!remote_idle_available() || ((unsigned)mode > SERVO_MODE_POSITION))
+    {
+        return false;
+    }
+    if (mode == SERVO_MODE_POSITION)
+    {
+        if (!Servo_Enc_IsZeroValid() || Servo_Enc_IsContinuityLost())
+        {
+            return false;
+        }
+        if (!Servo_Enc_IsReady() && !Servo_Enc_ColdStartSeed())
+        {
+            Servo_App_LatchFault(SERVO_FAULT_ENC_ERR);
+            return false;
+        }
+        sync_enc_telemetry();
+    }
+    const uint32_t primask = BSP_Power_EnterFaultCritical();
+    const bool ok = (g_servo.state == SERVO_STATE_IDLE) && !Servo_Fault_HasAny() &&
+                    ((mode != SERVO_MODE_POSITION) || !Servo_Enc_IsContinuityLost());
+    if (ok)
+    {
+        g_servo.drive_mode = (uint8_t)mode;
+    }
+    BSP_Power_ExitFaultCritical(primask);
+    return ok;
+}
+
+void Servo_App_LatchFault(uint32_t fault_bit)
+{
+    if (fault_bit != SERVO_FAULT_NONE)
+    {
+        Servo_Fault_Latch(fault_bit);
+        s_cmd_reset_req = 1U;
+        sync_fault_telemetry();
+    }
+}
+
+void Servo_App_Disable(void)
+{
+    g_servo.can_session_active = false;
+    g_servo.pwm_enable_cmd = 0U;
+    /* 安全封波优先于同轮尚未执行的本地标定开波请求。 */
+    g_servo.zero_cal_cmd = 0U;
+    if (s_zcal_owns_cmd)
+    {
+        s_zcal_allow_enable = false;
+        s_zcal_force_off = true;
+        s_zcal_manual_stopped = true;
+        Servo_ZeroCal_Abort();
+    }
+    if (drive_active() || BSP_Power_IsMoeEnabled())
+    {
+        stop_pwm_safe();
+    }
+}
+
+/* 显式快停和位置指令超时共用速度环制动，停稳与兜底计时不依赖 CAN 会话。 */
+static void update_quick_stop(uint32_t now_ms)
+{
+    if (g_servo.state == SERVO_STATE_RUNNING)
+    {
+        /* 作废位置目标，快停从实测速率开始，防止旧位置误差继续加速。 */
+        const uint32_t basepri = BSP_Power_EnterCritical();
+        g_servo.pwm_enable_cmd = 0U;
+        s_speed_ramp_rad_s = Servo_Enc_GetSpeedRadS();
+        FOC_SpeedPi_Reset(&s_speed_pi);
+        s_speed_iq_held = 0.0f;
+        s_speed_iq_req_last = 0.0f;
+        s_qstop_enter_ms = now_ms;
+        g_servo.speed_ramp_rpm = s_speed_ramp_rad_s * SERVO_RAD_S_TO_RPM;
+        g_servo.speed_iq_req = 0.0f;
+        g_servo.speed_iq_eff = 0.0f;
+        s_still_pending = false;
+        const uint32_t primask = BSP_Power_EnterFaultCritical();
+        if (!Servo_Fault_HasAny())
+        {
+            g_servo.has_valid_seq = false;
+            g_servo.state = SERVO_STATE_QUICK_STOP;
+        }
+        BSP_Power_ExitFaultCritical(primask);
+        BSP_Power_ExitCritical(basepri);
+    }
+    if (g_servo.state != SERVO_STATE_QUICK_STOP)
+    {
+        return;
+    }
+
+    const uint32_t basepri = BSP_Power_EnterCritical();
+    if (!feedback_fresh_locked() || !(fabsf(Servo_Enc_GetSpeedRadS()) < BOARD_QSTOP_STILL_RPM * SERVO_RPM_TO_RAD_S))
+    {
+        s_still_pending = false;
+    }
+    else if (!s_still_pending)
+    {
+        s_still_since_ms = now_ms;
+        s_still_pending = true;
+    }
+    const bool stopped = s_still_pending && ((now_ms - s_still_since_ms) >= BOARD_QSTOP_STILL_MS);
+    if (stopped)
+    {
+        /* 封波不改变会话时基，静止拔线仍由通信看门狗锁存。 */
+        stop_pwm_safe();
+    }
+    BSP_Power_ExitCritical(basepri);
+    if (!stopped && ((now_ms - s_qstop_enter_ms) >= BOARD_QSTOP_TIMEOUT_MS))
+    {
+        Servo_App_LatchFault(SERVO_FAULT_QUICK_STOP_TIMEOUT);
+    }
+}
+
+/* 先核对旧时间戳再接收新命令，迟到的帧不能追溯续期。 */
+static void check_timeouts(uint32_t now_ms)
+{
+    if (Servo_Fault_HasAny())
+    {
+        return;
+    }
+    if (g_servo.can_session_active && ((now_ms - s_last_bus_rx_ms) >= BOARD_POS_BUS_TIMEOUT_MS))
+    {
+        Servo_App_LatchFault(SERVO_FAULT_CAN_WDG);
+        return;
+    }
+    if ((g_servo.state == SERVO_STATE_QUICK_STOP) ||
+        (g_servo.can_session_active && (g_servo.state == SERVO_STATE_RUNNING) &&
+         ((now_ms - s_last_pos_cmd_ms) >= BOARD_POS_CMD_TIMEOUT_MS)))
+    {
+        update_quick_stop(now_ms);
+    }
+}
+
+void Servo_App_QuickStop(void)
+{
+    if ((g_servo.state == SERVO_STATE_FAULT) || Servo_Fault_HasAny())
+    {
+        return;
+    }
+    if (s_zcal_owns_cmd || ((g_servo.state == SERVO_STATE_RUNNING) && !speed_loop_mode(s_accepted_drive_mode)))
+    {
+        Servo_App_Disable();
+        if (s_zcal_owns_cmd)
+        {
+            /* 封波后当拍消费中止请求并归还标定控制权，不等下一毫秒。 */
+            zero_cal_step_1ms(NULL);
+        }
+    }
+    else if (g_servo.state == SERVO_STATE_RUNNING)
+    {
+        update_quick_stop(BSP_Power_GetTickMs());
+    }
+}
+
+bool Servo_App_EnablePosition(void)
+{
+    if (g_servo.can_session_active)
+    {
+        check_timeouts(BSP_Power_GetTickMs());
+    }
+    return remote_idle_available() && (g_servo.drive_mode == SERVO_MODE_POSITION) &&
+           try_enable_pwm_stage(true) && !Servo_Fault_HasAny();
+}
+
+void Servo_App_OnBusRx(void)
+{
+    const uint32_t now_ms = BSP_Power_GetTickMs();
+    check_timeouts(now_ms);
+    if (g_servo.can_session_active)
+    {
+        s_last_bus_rx_ms = now_ms;
+    }
+}
+
+bool Servo_App_SetPositionTarget(uint8_t seq, int64_t target_counts, float max_speed_rad_s)
+{
+    const uint32_t now_ms = BSP_Power_GetTickMs();
+    check_timeouts(now_ms);
+    if (!g_servo.can_session_active || (g_servo.state != SERVO_STATE_RUNNING) ||
+        (s_accepted_drive_mode != SERVO_MODE_POSITION) || !isfinite(max_speed_rad_s) ||
+        (max_speed_rad_s < 0.0f))
+    {
+        return false;
+    }
+    const uint8_t cur = s_pos_active_idx;
+    if (g_servo.has_valid_seq)
+    {
+        const uint8_t diff = (uint8_t)(seq - s_pos_targets[cur].seq);
+        if ((diff == 0U) || (diff >= 128U))
+        {
+            return false;
+        }
+    }
+    const uint8_t next = cur ^ 1U;
+    s_pos_targets[next] = (ServoPosTarget_t){
+        .target_counts = target_counts, .max_speed_rad_s = max_speed_rad_s,
+        .enable_gen = s_enable_gen, .fault_gen = s_fault_gen, .seq = seq
+    };
+    BSP_Power_MemoryBarrier();
+    const uint32_t primask = BSP_Power_EnterFaultCritical();
+    const bool accepted = !Servo_Fault_HasAny() && (s_cmd_reset_req == 0U) &&
+                          (g_servo.state == SERVO_STATE_RUNNING) && !BSP_Power_IsHwBreakPending();
+    if (accepted)
+    {
+        s_pos_active_idx = next;
+        g_servo.has_valid_seq = true;
+        s_last_pos_cmd_ms = now_ms;
+        s_last_bus_rx_ms = now_ms;
+    }
+    BSP_Power_ExitFaultCritical(primask);
+    return accepted;
+}
+
+bool Servo_App_ResetFault(bool bus_off, bool estop_active)
+{
+    const uint32_t generation = Servo_Fault_GetGeneration();
+    const uint32_t mask = Servo_Fault_GetMask();
+    if (bus_off || estop_active || (g_servo.state != SERVO_STATE_FAULT) || !s_calib_done ||
+        (mask == SERVO_FAULT_NONE) || ((mask & SERVO_FAULT_HARD_MASK) != 0U) ||
+        ((mask & ~SERVO_FAULT_RESETTABLE_MASK) != 0U) ||
+        (s_reset_generation != generation) || (s_reset_vbus_ticks < BOARD_RESET_VBUS_TICKS))
+    {
+        return false;
+    }
+    /* BASEPRI 保证电流、母线、速度配套，浮点校验期间仍放行 Break。 */
+    const uint32_t basepri = BSP_Power_EnterCritical();
+    const float vbus_v = (float)g_servo.vbus_raw * BOARD_VBUS_PER_LSB;
+    /* 首次按需播种前没有测速窗，超速故障仍须有有效测速证据。 */
+    const bool require_speed = Servo_Enc_IsReady() || ((mask & SERVO_FAULT_OVERSPEED) != 0U);
+    const bool speed_ok = !require_speed || (feedback_fresh_locked() && !Servo_Enc_IsContinuityLost() &&
+                          (fabsf(Servo_Enc_GetSpeedRadS()) < BOARD_RESET_SPEED_RPM * SERVO_RPM_TO_RAD_S));
+    bool cleared = false;
+    if (speed_ok && (s_adc_stall_cnt == 0U) &&
+        (vbus_v >= BOARD_RESET_VBUS_MIN_V) && (vbus_v <= BOARD_RESET_VBUS_MAX_V) &&
+        (fabsf(g_servo.i_abc[0]) < BOARD_RESET_CURRENT_A) &&
+        (fabsf(g_servo.i_abc[1]) < BOARD_RESET_CURRENT_A) &&
+        (fabsf(g_servo.i_abc[2]) < BOARD_RESET_CURRENT_A))
+    {
+        const uint32_t primask = BSP_Power_EnterFaultCritical();
+        if (!can_safety_pending() && Servo_Fault_TryClearLocked(mask, generation))
+        {
+            g_servo.fault_mask = SERVO_FAULT_NONE;
+            g_servo.first_fault = SERVO_FAULT_NONE;
+            g_servo.pwm_enable_cmd = 0U;
+            g_servo.state = SERVO_STATE_IDLE;
+            s_reset_vbus_ticks = 0U;
+            cleared = true;
+        }
+        BSP_Power_ExitFaultCritical(primask);
+    }
+    BSP_Power_ExitCritical(basepri);
+    if (cleared)
+    {
+        reset_control_state_main_only(true);
+    }
+    return cleared && !Servo_Fault_HasAny();
+}
+
 void Servo_App_Poll(void)
 {
     /* 0. 整 IRQ 完全停摆独立硬件 DWT 监控（>=225 us 封波）：同临界区内原子成对取 (last_dwt, dwt_now)，防止解锁瞬间被 ADC 刷新后误算超限 */
-    if ((g_servo.state == SERVO_STATE_RUNNING) &&
-        ((s_accepted_drive_mode == (uint8_t)SERVO_MODE_CURR_ROT) ||
-         (s_accepted_drive_mode == (uint8_t)SERVO_MODE_SPEED)) &&
+    if (drive_active() &&
+        ((s_accepted_drive_mode == SERVO_MODE_CURR_ROT) || speed_loop_mode(s_accepted_drive_mode)) &&
         !Servo_Fault_HasAny() && (s_cmd_reset_req == 0U))
     {
         uint32_t basepri = BSP_Power_EnterCritical();
@@ -2256,7 +2704,25 @@ void Servo_App_Poll(void)
         }
     }
 
+#if defined(SERVO_CAN_ENABLED) && SERVO_CAN_ENABLED
+    Servo_Can_PollSafety();
+#endif
     uint32_t now = BSP_Power_GetTickMs();
+    if (g_servo.can_session_active || (g_servo.state == SERVO_STATE_QUICK_STOP))
+    {
+        /* 包括本地快停与运动超时后的监视期，禁止积压本地激励或使能请求。 */
+        g_servo.pwm_enable_cmd = 0U;
+        g_servo.zero_cal_cmd = 0U;
+        g_servo.fra_cmd = 0U;
+        g_servo.scope_cmd = 0U;
+        g_servo.step_trigger_cmd = 0U;
+        g_servo.speed_step_trigger_cmd = 0U;
+        if (drive_active())
+        {
+            g_servo.drive_mode = s_accepted_drive_mode;
+        }
+    }
+    check_timeouts(now);
 
     if ((now - s_tick_led) >= BOARD_LED_BLINK_MS)
     {
@@ -2271,6 +2737,10 @@ void Servo_App_Poll(void)
         servo_step_1ms();
         zero_cal_step_1ms(&zcal_exited_this_poll);
     }
+
+#if defined(SERVO_CAN_ENABLED) && SERVO_CAN_ENABLED
+    Servo_Can_Poll(now);
+#endif
 
     /* 1. 单写者交接：优先处理故障/复位请求与 FRA 异步中止/完成清零，未清完前禁止重新开波 */
     if ((s_cmd_reset_req != 0U) || Servo_Fault_HasAny())
@@ -2347,7 +2817,7 @@ void Servo_App_Poll(void)
                      (g_servo.pwm_enable_cmd != 0U) &&
                      (Servo_Scope_GetState() != SCOPE_EXPORTING) && !s_fra_exporting)
             {
-                (void)try_enable_pwm_stage();
+                (void)try_enable_pwm_stage(false);
                 if (g_servo.state == SERVO_STATE_RUNNING)
                 {
                     /* 本代唯一首次开波许可已消费 */
@@ -2365,7 +2835,7 @@ void Servo_App_Poll(void)
         /* 标定卸权当轮跳过普通使能路径并清零旧请求，防范退出同轮异步写 1 绕过 */
         g_servo.pwm_enable_cmd = 0U;
     }
-    else if (!Servo_Fault_HasAny() && (s_cmd_reset_req == 0U))
+    else if (!g_servo.can_session_active && !Servo_Fault_HasAny() && (s_cmd_reset_req == 0U))
     {
         if ((g_servo.state == SERVO_STATE_RUNNING) && (g_servo.pwm_enable_cmd == 0U))
         {
@@ -2374,7 +2844,7 @@ void Servo_App_Poll(void)
         else if ((g_servo.state == SERVO_STATE_IDLE) && (g_servo.pwm_enable_cmd != 0U) &&
                  (Servo_Scope_GetState() != SCOPE_EXPORTING) && !s_fra_exporting)
         {
-            (void)try_enable_pwm_stage();
+            (void)try_enable_pwm_stage(false);
         }
     }
 

@@ -2,6 +2,7 @@
 #define SERVO_APP_H
 
 #include "servo_scope.h"
+#include <stdbool.h>
 #include <stdint.h>
 
 typedef enum
@@ -10,7 +11,8 @@ typedef enum
     SERVO_STATE_CALIBRATING,
     SERVO_STATE_IDLE,    /* 校准通过后的安全封波待机态（MOE=0，20 kHz 采样运行） */
     SERVO_STATE_RUNNING, /* 正常开波输出态（MOE=1） */
-    SERVO_STATE_FAULT    /* 故障锁存态（MOE=0，不可软恢复） */
+    SERVO_STATE_FAULT,   /* 故障锁存态（MOE=0） */
+    SERVO_STATE_QUICK_STOP /* 受控减速，仍开波且禁止接收新目标 */
 } ServoState_t;
 
 typedef enum
@@ -19,7 +21,8 @@ typedef enum
     SERVO_MODE_STATIC_VEC, /* 门禁 1：静态固定矢量（Vd @ static_theta） */
     SERVO_MODE_CURR_LOCK,  /* M3.1-B：锁轴固定电角度（theta_e=0）电流闭环 */
     SERVO_MODE_CURR_ROT,   /* M4.2：有感低速旋转电流闭环（Id=0，手控小 Iq） */
-    SERVO_MODE_SPEED       /* M4.3：1 kHz 有感速度闭环 + 20 kHz 再生限流 */
+    SERVO_MODE_SPEED,      /* 1 kHz 有感速度闭环 + 20 kHz 再生限流 */
+    SERVO_MODE_POSITION    /* 1 kHz 位置轨迹与比例外环 */
 } ServoDriveMode_t;
 
 typedef struct
@@ -43,7 +46,7 @@ typedef struct
     /* M3.0 控制、时序基线与录波遥测 */
     volatile uint8_t pwm_enable_cmd; /* Live Watch：默认 0（安全封波 IDLE）；置 1 执行预检并安全开波 */
     volatile uint8_t scope_cmd;      /* Live Watch：1=Arm 录波，2=安全态导出 CSV（执行后清 0） */
-    volatile uint8_t drive_mode;     /* 0=VF，1=STATIC_VEC，2=CURR_LOCK，3=CURR_ROT，4=SPEED */
+    volatile uint8_t drive_mode;     /* 请求模式，5=位置模式（仅允许显式远程使能） */
     volatile float static_vd_cmd;    /* 静态固定矢量 Vd (V)，硬限幅 [0, BOARD_STATIC_MAX_V] */
     volatile float static_theta_cmd; /* 静态固定矢量电角度 (rad)，如 0 / 2.094 / 4.189 */
 
@@ -133,9 +136,26 @@ typedef struct
     volatile float vbus_peak_v;               /* 20 kHz 单写者锁存历史最高母线电压 (V) */
     volatile uint32_t speed_step_consume_seq; /* 速度阶跃首次被 1 kHz 慢环消费的真实 ISR 拍号 */
     volatile uint32_t speed_step_ccr_seq;     /* 速度阶跃新电流指令首次实际送入 CCR 的真实 ISR 拍号 */
+    volatile int64_t enc_total_counts; /* 实测多圈位置，格 */
+    volatile int64_t pos_ref_counts;   /* 轨迹参考整数部分，格 */
+    volatile bool pos_continuity_lost; /* 多圈连续性已失 */
+    volatile bool feedback_fresh;      /* 采样与测速时基均有效 */
+    volatile bool can_session_active;  /* 运动超时停稳后仍监视联机会话 */
+    volatile bool has_valid_seq;       /* 本代已接收合法位置目标 */
 } ServoTelemetry_t;
 
 extern ServoTelemetry_t g_servo;
+
+/* 仅主循环调用。切换到位置模式时在封波态按需完成静止种子，随后才能使能。 */
+bool Servo_App_SetMode(ServoDriveMode_t mode);
+bool Servo_App_EnablePosition(void);
+/* 上层已校验帧格式与范围，传入滚码、绝对位置（格）、限速（rad/s，0 为默认）。 */
+bool Servo_App_SetPositionTarget(uint8_t seq, int64_t target_counts, float max_speed_rad_s);
+void Servo_App_OnBusRx(void); /* 合法心跳或本机管理帧，仅刷新总线时基 */
+void Servo_App_Disable(void); /* 显式禁能并结束会话 */
+void Servo_App_QuickStop(void); /* 位置模式受控快停，保持会话监视 */
+void Servo_App_LatchFault(uint32_t fault_bit); /* 总线安全事件对应的本机故障位 */
+bool Servo_App_ResetFault(bool bus_off, bool estop_active); /* 当前离线、急停状态，成功仅退回封波待机 */
 
 void Servo_App_Init(void);
 void Servo_App_Poll(void);

@@ -55,7 +55,8 @@ if ($LASTEXITCODE -ne 0) {
 # 2. Servo safety state machine, fault latch, and scope unit tests (mocked BSP)
 $servoSources = @(
     (Join-Path $testsDir "test_servo.c"),
-    (Join-Path $testsDir "mock_bsp.c")
+    (Join-Path $testsDir "mock_bsp.c"),
+    (Join-Path $canProtoDir "motion_can_proto.c")
 )
 if (Test-Path $focDir) {
     $focFiles2 = Get-ChildItem -Path $focDir -Filter "*.c" | ForEach-Object { $_.FullName }
@@ -74,7 +75,9 @@ $servoArgs = $commonFlags + @(
     "-I$testsDir",
     "-I$focDir",
     "-I$servoDir",
-    "-I$bspDir"
+    "-I$bspDir",
+    "-I$canProtoDir",
+    "-DSERVO_CAN_ENABLED=1"
 ) + $servoSources + @("-o", $outServoExe, "-lm")
 
 Write-Host "[BUILD] gcc $($servoArgs -join ' ')"

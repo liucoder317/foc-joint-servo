@@ -6,6 +6,7 @@
 
 /* 故障状态会被 20 kHz ADC 中断 / TIM1 Break 中断写入、主循环读取，必须加 volatile */
 static volatile uint32_t s_fault_mask = SERVO_FAULT_NONE;
+static volatile uint32_t s_fault_generation; /* 每次锁存事件的序号 */
 static volatile uint32_t s_first_fault = SERVO_FAULT_NONE;
 
 /* 消抖计数器各自只在单一上下文修改（软过流在 ISR，过欠压在 1 ms 慢环），无需 volatile */
@@ -13,16 +14,41 @@ static uint8_t s_ocp_sw_cnt = 0U;
 static uint8_t s_ovp_cnt = 0U;
 static uint8_t s_uvp_cnt = 0U;
 
-void Servo_Fault_Init(void)
+static void clear_fault_locked(void)
 {
-    uint32_t primask = BSP_Power_EnterFaultCritical();
     s_fault_mask = SERVO_FAULT_NONE;
     s_first_fault = SERVO_FAULT_NONE;
     s_ocp_sw_cnt = 0U;
     s_ovp_cnt = 0U;
     s_uvp_cnt = 0U;
     BSP_Power_SetFaultLed(false);
+}
+
+void Servo_Fault_Init(void)
+{
+    uint32_t primask = BSP_Power_EnterFaultCritical();
+    s_fault_generation = 0U;
+    clear_fault_locked();
     BSP_Power_ExitFaultCritical(primask);
+}
+
+uint32_t Servo_Fault_GetGeneration(void)
+{
+    return s_fault_generation;
+}
+
+bool Servo_Fault_TryClearLocked(uint32_t expected_mask, uint32_t expected_generation)
+{
+    const uint32_t mask = s_fault_mask;
+    if ((mask == SERVO_FAULT_NONE) || ((mask & SERVO_FAULT_HARD_MASK) != 0U) ||
+        ((mask & ~SERVO_FAULT_RESETTABLE_MASK) != 0U) ||
+        (mask != expected_mask) || (s_fault_generation != expected_generation) ||
+        BSP_Power_IsMoeEnabled() || BSP_Power_IsHwBreakPending())
+    {
+        return false;
+    }
+    clear_fault_locked();
+    return true;
 }
 
 void Servo_Fault_Latch(uint32_t fault_bit)
@@ -39,6 +65,7 @@ void Servo_Fault_Latch(uint32_t fault_bit)
     {
         s_first_fault = fault_bit;
     }
+    s_fault_generation++;
     s_fault_mask |= fault_bit;
     BSP_Power_SetFaultLed(true);
     BSP_Power_ExitFaultCritical(primask);

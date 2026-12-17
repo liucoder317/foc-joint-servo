@@ -1,6 +1,9 @@
 #include "mock_bsp.h"
 #include "board_cfg.h"
+#include "bsp_can.h"
+#include "motion_can_proto.h"
 #include "servo_app.h"
+#include "servo_fault.h"
 
 #include <math.h>
 #include <string.h>
@@ -17,6 +20,7 @@ void MockBsp_Reset(void)
 {
     memset(&g_mock_bsp, 0, sizeof(g_mock_bsp));
     g_mock_bsp.init_analog_ok = true;
+    g_mock_bsp.can_init_ok = true;
     g_mock_bsp.hw_ocp_status = BSP_HW_OCP_OK;
     g_mock_bsp.uev_status = BSP_WAIT_UEV_OK;
     g_mock_bsp.moe_status = BSP_MOE_OK;
@@ -43,6 +47,122 @@ void MockBsp_Reset(void)
     s_last_polled_tick = 0U;
     s_in_get_tick = false;
     s_basepri_depth = 0U;
+}
+
+bool BSP_Can_Init(void)
+{
+    g_mock_bsp.can_init_count++;
+    g_mock_bsp.can_count = 0U;
+    g_mock_bsp.can_head = 0U;
+    g_mock_bsp.can_order = 0U;
+    g_mock_bsp.can_drops = 0U;
+    g_mock_bsp.can_events = (BspCan_Events_t){0};
+    return g_mock_bsp.can_init_ok;
+}
+
+bool MockBsp_CanRx(BspCan_Frame_t frame)
+{
+    if (!g_mock_bsp.can_init_ok || (g_mock_bsp.can_init_count == 0U))
+    {
+        return false;
+    }
+    frame.rx_order_seq = ++g_mock_bsp.can_order;
+    if (frame.id == MOTION_CAN_ID_ESTOP)
+    {
+        MotionCan_EstopFrame_t cmd;
+        if (MotionCan_DecodeEstop(frame.data, frame.dlc, &cmd) != MOTION_CAN_OK)
+        {
+            return false;
+        }
+        g_mock_bsp.can_estop_active = (cmd.cmd == MOTION_CAN_ESTOP_LATCH);
+        BspCan_SafetyEvent_t *slot = g_mock_bsp.can_estop_active
+                                         ? &g_mock_bsp.can_events.estop : &g_mock_bsp.can_events.safe_disable;
+        *slot = (BspCan_SafetyEvent_t){.pending = true, .src_node = cmd.src_node, .rx_order_seq = frame.rx_order_seq};
+        return true;
+    }
+    if (g_mock_bsp.can_count == BSP_CAN_RX_CAPACITY)
+    {
+        g_mock_bsp.can_drops++;
+        return false;
+    }
+    const uint32_t idx = (g_mock_bsp.can_head + g_mock_bsp.can_count) % BSP_CAN_RX_CAPACITY;
+    g_mock_bsp.can_rx[idx] = frame;
+    g_mock_bsp.can_count++;
+    return true;
+}
+
+BspCan_Events_t BSP_Can_TakeEvents(void)
+{
+    const BspCan_Events_t events = g_mock_bsp.can_events;
+    g_mock_bsp.can_events = (BspCan_Events_t){0};
+    return events;
+}
+
+bool BSP_Can_HasPendingSafety(void)
+{
+    const BspCan_Events_t *events = &g_mock_bsp.can_events;
+    return events->rf0l || events->estop.pending || events->safe_disable.pending || events->bus_off ||
+           g_mock_bsp.can_bus_off || g_mock_bsp.can_estop_active;
+}
+
+bool BSP_Can_IsEstopActive(void)
+{
+    return g_mock_bsp.can_estop_active;
+}
+
+bool BSP_Can_IsBusOff(void)
+{
+    return g_mock_bsp.can_bus_off;
+}
+
+void BSP_Can_RequestRecovery(void)
+{
+    g_mock_bsp.can_recoveries++;
+}
+
+uint32_t BSP_Can_GetRxOrder(void)
+{
+    return g_mock_bsp.can_order;
+}
+
+bool BSP_Can_TryPopRx(BspCan_Frame_t *out)
+{
+    if (g_mock_bsp.can_count == 0U)
+    {
+        return false;
+    }
+    *out = g_mock_bsp.can_rx[g_mock_bsp.can_head];
+    g_mock_bsp.can_head = (g_mock_bsp.can_head + 1U) % BSP_CAN_RX_CAPACITY;
+    g_mock_bsp.can_count--;
+    if (g_mock_bsp.can_pop_hook != NULL)
+    {
+        void (*hook)(void) = g_mock_bsp.can_pop_hook;
+        g_mock_bsp.can_pop_hook = NULL;
+        hook();
+    }
+    return true;
+}
+
+bool BSP_Can_TrySend(const BspCan_Frame_t *frame)
+{
+    if (!g_mock_bsp.can_init_ok || (g_mock_bsp.can_init_count == 0U) ||
+        g_mock_bsp.can_tx_busy || g_mock_bsp.can_bus_off)
+    {
+        return false;
+    }
+    if (frame->id == MOTION_CAN_ID_EMCY_FOC)
+    {
+        g_mock_bsp.can_emcy = *frame;
+        g_mock_bsp.can_emcy_count++;
+        return true;
+    }
+    if (frame->id == MOTION_CAN_ID_TPDO1_FOC)
+    {
+        g_mock_bsp.can_feedback = *frame;
+        g_mock_bsp.can_feedback_count++;
+        return true;
+    }
+    return false;
 }
 
 void MockBsp_SetVbusVolts(float vbus_v)
@@ -200,7 +320,7 @@ void BSP_Power_SetDebugPin(bool high)
 
 uint32_t BSP_Power_GetTickMs(void)
 {
-    if (!s_in_get_tick)
+    if (!s_in_get_tick && (s_basepri_depth == 0U) && (g_mock_bsp.primask_depth == 0U))
     {
         s_in_get_tick = true;
         if (g_mock_bsp.auto_adc_on_tick)
@@ -273,6 +393,12 @@ void BSP_Power_ExitCritical(uint32_t saved_basepri)
 
 uint32_t BSP_Power_EnterFaultCritical(void)
 {
+    if (g_mock_bsp.inject_fault_before_primask != 0U)
+    {
+        const uint32_t fault = g_mock_bsp.inject_fault_before_primask;
+        g_mock_bsp.inject_fault_before_primask = 0U;
+        Servo_Fault_Latch(fault);
+    }
     if (g_mock_bsp.inject_break_before_fault_critical)
     {
         /* 模拟进入 PRIMASK 原子交接前的最后窗口被优先级 0 Break 抢占 */
@@ -320,6 +446,7 @@ bool BSP_Power_IsMoeEnabled(void)
 
 bool BSP_Power_IsHwBreakPending(void)
 {
+    g_mock_bsp.break_checked_under_primask |= (g_mock_bsp.primask_depth != 0U);
     return g_mock_bsp.hw_break_pending;
 }
 

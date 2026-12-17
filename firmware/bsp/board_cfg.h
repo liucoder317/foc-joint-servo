@@ -49,7 +49,7 @@
 /* 锁轴电流环实测辨识默认参数（500 Hz 带宽：实测 L_eff ≈ 350 uH, R_eff = 0.317 Ohm）与调试安全限幅 */
 #define BOARD_CURR_KP_DEFAULT (1.15f)       /* 实板积分辨识 L_eff ≈ 350 uH -> Kp ≈ 1.15 V/A */
 #define BOARD_CURR_KI_DEFAULT (996.0f)      /* 实板 8 点双极性 I-V 拟合 R_eff = 0.317 Ohm -> Ki = R_eff * 2*pi*500 ≈ 996 V/(A*s) */
-#define BOARD_CURR_V_DEBUG_DEFAULT_V (2.0f) /* 独立低电压调试上限默认 2.0 V（远低于 11.09 V） */
+#define BOARD_CURR_V_DEBUG_DEFAULT_V (6.0f) /* 旋转态默认电压上限 6.0 V（M4.3 500 rpm 实测基线，远低于 11.09 V） */
 #define BOARD_CURR_V_DEBUG_MAX_V (11.1f)    /* 调试上限硬封顶，再与本拍 SVPWM 调制圆取小 */
 #define BOARD_STEP_PRE_FRAMES (32U)         /* 阶跃前导稳态帧数（32 帧 = 1.6 ms，后 224 帧阶跃） */
 
@@ -67,6 +67,7 @@
 /* 中断抢占优先级分级（NVIC_PRIORITYGROUP_4，数值越小优先级越高） */
 #define BOARD_IRQ_PRIO_BREAK (0U) /* TIM1 硬件过流 Break：最高优先级，永不被 BASEPRI 常规临界区屏蔽 */
 #define BOARD_IRQ_PRIO_FAST (1U)  /* 20 kHz ADC 注入快环，同时作为 BASEPRI 常规临界区屏蔽门槛 */
+#define BOARD_IRQ_PRIO_CAN (3U)   /* FDCAN1 接收与错误事件，可被快环和 Break 抢占 */
 
 /* 主栈启动染色魔数与运行期高水位告警红线（2048 B 主栈，< 60% 即 < 1228 B） */
 #define BOARD_STACK_PAINT_PATTERN (0xA5A5A5A5UL)
@@ -128,8 +129,8 @@
 #define BOARD_M43_SPEED_MAX_RPM (2000.0f)         /* 速度指令软限幅 (rpm) */
 #define BOARD_M43_OVERSPEED_RPM (3000.0f)         /* 速度模式超速红线 (rpm) */
 #define BOARD_M43_IQ_LIMIT_A (1.5f)               /* 速度模式默认及硬限幅 Iq (A，再与 BOARD_I_CMD_MAX_A 取小) */
-#define BOARD_M43_SPEED_KP_DEFAULT (0.010f)       /* 速度环起步比例增益 A/(rad/s) */
-#define BOARD_M43_SPEED_KI_DEFAULT (0.15f)        /* 速度环起步积分增益 A/rad */
+#define BOARD_M43_SPEED_KP_DEFAULT (0.025f)       /* 速度环台架整定比例增益 A/(rad/s) */
+#define BOARD_M43_SPEED_KI_DEFAULT (0.90f)        /* 速度环台架整定积分增益 A/rad */
 #define BOARD_M43_ACCEL_DEFAULT_RPM_S (2000.0f)   /* 默认斜坡加速度 (rpm/s) */
 #define BOARD_M43_ACCEL_MAX_RPM_S (5000.0f)       /* 最大允许斜坡加速度 (rpm/s) */
 #define BOARD_M43_REGEN_ENTER_V (27.0f)           /* 提前介入再生限流母线电压 (V，29.0 V 留作验收线) */
@@ -139,4 +140,19 @@
 #define BOARD_PWM_PERIOD_CYCLES (8500UL)          /* 20 kHz 单拍 DWT 周期数 (50 us @ 170 MHz) */
 #define BOARD_IRQ_SHORT_GAP_MIN_CYCLES (12750UL)  /* 1.5 拍 DWT 间隔 (75 us)，短缺拍 1~3 拍识别门槛 */
 #define BOARD_IRQ_MAX_GAP_CYCLES (38250UL)        /* DWT 间隔 >= 4.5 拍 (225 us @ 170 MHz) 即整 IRQ 缺失 */
+/* 位置外环复用速度环硬上限，毫秒门限已预留 1 ms 时基量化余量。 */
+#define BOARD_POS_KP (18.0f)                         /* 位置比例增益，1/s */
+#define BOARD_POS_DEFAULT_RPM (600.0f)               /* 默认速度上限，rpm */
+#define BOARD_POS_ACCEL_RPM_S (2000.0f)              /* 默认加减速度，rpm/s */
+#define BOARD_POS_CMD_TIMEOUT_MS (51U)               /* 目标失效时间，ms */
+#define BOARD_POS_BUS_TIMEOUT_MS (301U)              /* 联机会话看门狗，ms */
+#define BOARD_QSTOP_DECEL_RPM_S BOARD_M43_ACCEL_MAX_RPM_S /* 快停减速度，rpm/s */
+#define BOARD_QSTOP_STILL_RPM (5.0f)                 /* 停稳速度上界，rpm */
+#define BOARD_QSTOP_STILL_MS (51U)                   /* 连续停稳窗口，ms */
+#define BOARD_QSTOP_TIMEOUT_MS (501U)                /* 快停兜底时限，ms */
+#define BOARD_RESET_VBUS_MIN_V (19.0f)               /* 复位母线下界，V */
+#define BOARD_RESET_VBUS_MAX_V (31.0f)               /* 复位母线上界，V */
+#define BOARD_RESET_VBUS_TICKS (5U)                  /* 连续合格慢环拍数 */
+#define BOARD_RESET_CURRENT_A (0.5f)                 /* 复位相电流幅值上界，A */
+#define BOARD_RESET_SPEED_RPM (20.0f)                /* 复位转速幅值上界，rpm */
 #endif                                    /* BOARD_CFG_H */

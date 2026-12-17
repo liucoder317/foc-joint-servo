@@ -116,6 +116,7 @@ bool MotionCan_IsValidFaultCode(uint8_t raw_fault_code)
         case MOTION_CAN_FAULT_CAN_WDG_TIMEOUT:
         case MOTION_CAN_FAULT_ESTOP_BROADCAST:
         case MOTION_CAN_FAULT_CAN_BUS_OFF:
+        case MOTION_CAN_FAULT_OVERSPEED:
         case MOTION_CAN_FAULT_INTERNAL:
             return true;
         default:
@@ -311,6 +312,76 @@ MotionCan_Status_t MotionCan_DecodeMitCmd(const uint8_t *data,
     out_frame->iq_ff_a = uint_to_float(iq_q, MOTION_CAN_MIT_IQ_MIN_A,
                                        MOTION_CAN_MIT_IQ_MAX_A, 12U);
     return MOTION_CAN_OK;
+}
+
+static bool valid_position(const MotionCan_PosCmdFrame_t *frame)
+{
+    const uint16_t speed = frame->max_vel_crad_s;
+    return (frame->target_pos_mrad >= -MOTION_CAN_POS_LIMIT_MRAD) &&
+           (frame->target_pos_mrad <= MOTION_CAN_POS_LIMIT_MRAD) &&
+           ((speed == 0U) || ((speed >= MOTION_CAN_POS_MIN_CRAD_S) && (speed <= MOTION_CAN_POS_MAX_CRAD_S)));
+}
+
+MotionCan_Status_t MotionCan_EncodePosCmd(const MotionCan_PosCmdFrame_t *frame,
+                                         uint8_t out_data[8], uint8_t *out_dlc)
+{
+    if ((frame == NULL) || (out_data == NULL) || (out_dlc == NULL))
+    {
+        return MOTION_CAN_ERR_NULL_PTR;
+    }
+    if (!valid_position(frame))
+    {
+        return MOTION_CAN_ERR_OUT_OF_RANGE;
+    }
+    out_data[0] = frame->seq;
+    out_data[1] = MOTION_CAN_POS_VER_FLAGS;
+    put_u32_le(&out_data[2], (uint32_t)frame->target_pos_mrad);
+    put_u16_le(&out_data[6], frame->max_vel_crad_s);
+    *out_dlc = MOTION_CAN_DLC_PDO;
+    return MOTION_CAN_OK;
+}
+
+MotionCan_Status_t MotionCan_DecodePosCmd(const uint8_t *data, uint8_t dlc,
+                                         MotionCan_PosCmdFrame_t *out_frame)
+{
+    if ((data == NULL) || (out_frame == NULL))
+    {
+        return MOTION_CAN_ERR_NULL_PTR;
+    }
+    if (dlc != MOTION_CAN_DLC_PDO)
+    {
+        return MOTION_CAN_ERR_INVALID_DLC;
+    }
+    const uint32_t raw = get_u32_le(&data[2]);
+    /* 负数按补码还原，避免超范围无符号到有符号转换。 */
+    const MotionCan_PosCmdFrame_t cmd = {
+        .seq = data[0],
+        .target_pos_mrad = (raw <= INT32_MAX) ? (int32_t)raw : -1 - (int32_t)(UINT32_MAX - raw),
+        .max_vel_crad_s = get_u16_le(&data[6])
+    };
+    if ((data[1] != MOTION_CAN_POS_VER_FLAGS) || !valid_position(&cmd))
+    {
+        return MOTION_CAN_ERR_OUT_OF_RANGE;
+    }
+    *out_frame = cmd;
+    return MOTION_CAN_OK;
+}
+
+int16_t MotionCan_SaturateI16(float value)
+{
+    if (isnan(value))
+    {
+        return 0;
+    }
+    if (value >= (float)INT16_MAX)
+    {
+        return INT16_MAX;
+    }
+    if (value <= (float)INT16_MIN)
+    {
+        return INT16_MIN;
+    }
+    return (int16_t)roundf(value);
 }
 
 MotionCan_Status_t MotionCan_EncodeFocFeedback(const MotionCan_FocFeedbackFrame_t *frame,
