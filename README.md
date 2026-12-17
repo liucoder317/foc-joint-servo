@@ -61,6 +61,15 @@ python tools/bench_can_m5.py monitor
   2. 20 kHz MIT 力矩域阻抗控制（`0x201` v1.1）+ 200 Hz 带宽 ABZ-PLL 速度观测器 + I²t 热模型与重力补偿柔顺交互；
   3. 与 [can-motion-hub](https://github.com/liucoder317/can-motion-hub) 组成三板 CAN 总线，完成 70～80% 真实负载下 `N ≥ 1000` 次急停延迟分布（目标 `≤ 1 ms`）与物理故障注入矩阵。
 
+### 在线装配与力矩标定交互示意（v2.0 方案评审）
+
+> 以下页面为**结构装配与 v2.0 力矩/阻抗台架方案交互示意**，用于评审硬件布局与力学标定模型，不代表 v2.0 已完成实机标定验收。
+
+- **3D 关节与手轮装配评审**（支持裸轴 / 加装手轮切换、编码器剖视与轴向分解）：[在线打开 3D 模型](https://liucoder317.github.io/demos/foc-joint-review.html)
+- **v2.0 摆臂力矩标定交互台架**（42EM64 摆臂负载与 Kt 标定力学交互示意）：[在线打开交互台架](https://liucoder317.github.io/demos/foc-swing-arm.html)
+
+[![单关节 FOC 伺服驱动器三维装配预览](docs/images/foc_joint_review_preview.webp)](https://liucoder317.github.io/demos/foc-joint-review.html)
+
 ## 许可证
 
 本项目手写代码采用 [MIT](LICENSE) 许可证。`firmware/Drivers/` 下的 ST HAL 和 CMSIS 文件保留各自原许可证。
