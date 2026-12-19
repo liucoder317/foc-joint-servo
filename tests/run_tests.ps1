@@ -10,6 +10,7 @@ $buildDir = if ($env:FOC_TEST_BUILD_DIR) { $env:FOC_TEST_BUILD_DIR } else { Join
 $outFocExe = Join-Path $buildDir "test_foc.exe"
 $outServoExe = Join-Path $buildDir "test_servo.exe"
 $outCanProtoExe = Join-Path $buildDir "test_can_proto.exe"
+$outCanTxExe = Join-Path $buildDir "test_bsp_can_tx.exe"
 
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 
@@ -115,7 +116,26 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-# 4. Repository architecture, policy, and static analysis checks
+# 4. Exercise the actual transmit slot module without the mock BSP.
+$canTxArgs = $commonFlags + @(
+    "-DHOST_TEST",
+    "-I$bspDir",
+    "-I$canProtoDir",
+    (Join-Path $testsDir "test_bsp_can_tx.c"),
+    (Join-Path $bspDir "bsp_can_tx.c"),
+    "-o", $outCanTxExe
+)
+Write-Host "[BUILD] gcc $($canTxArgs -join ' ')"
+& gcc @canTxArgs
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}
+
+Write-Host "[RUN] $outCanTxExe"
+& $outCanTxExe
+$canTxExit = $LASTEXITCODE
+
+# 5. Run the repository checks even when a transmit assertion failed.
 $checkScript = Join-Path $repoRoot "tools\check_repo.py"
 if (Test-Path $checkScript) {
     Write-Host "[CHECK] python $checkScript"
@@ -125,4 +145,14 @@ if (Test-Path $checkScript) {
     }
 }
 
-exit 0
+# 6. Verify M3 discrete current-loop model consistency and one-click CSV -> SVG reproduction.
+$m3ReproScript = Join-Path $repoRoot "tools\verify_m3_repro.py"
+if (Test-Path $m3ReproScript) {
+    Write-Host "[CHECK] python $m3ReproScript"
+    & python $m3ReproScript
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+}
+
+exit $canTxExit

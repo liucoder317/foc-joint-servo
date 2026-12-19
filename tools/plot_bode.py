@@ -56,18 +56,32 @@ def discrete_model_closed_loop(
     ts_s: float,
     pwm_delay_ticks: float,
 ) -> Tuple[complex, complex]:
-    """计算固件同款离散电流环在频率 f 处的闭环 T(e^{jwTs}) 与开环 G_ol(e^{jwTs})。"""
+    """计算固件同款离散电流环在频率 f 处的闭环 T(e^{jwTs}) 与开环 G_ol(e^{jwTs})。
+
+    与 tools/plot_m3_step.py 使用完全同源的精确分段 ZOH 修正 Z 变换：
+      - TIM1 中心对齐模式（RCR=0），波峰触发 ADC 采样，半拍（0.5 Ts）后波谷影子寄存器重载生效，
+        叠加 ZOH 自身 0.5 Ts 等效平均延迟后总数字延迟为 1.0 Ts（50 us）。
+      - 任意非负延迟 d = n_int + frac（n_int = floor(d), frac in [0, 1)）对应离散对象：
+        i[k+1] = a * i[k] + ((1 - a_post) / R) * v[k - n_int] + (a_post * (1 - a_pre) / R) * v[k - n_int - 1]
+    """
     w = 2.0 * math.pi * freq_hz
     z = cmath.exp(1j * w * ts_s)
-    # 前向/后向离散积分 PI: C(z) = Kp + Ki * Ts / (1 - z^-1)
+    # 离散积分 PI（与 firmware/foc/foc_pi.c 对齐）: C(z) = Kp + Ki * Ts / (1 - z^-1)
     c_z = kp + (ki * ts_s) / (1.0 - 1.0 / z)
-    # 精确 ZOH 离散 RL 对象（自身已含 0.5 Ts 等效平均延迟）+ pwm_delay_ticks 拍采样至重载纯延迟
-    # 本工程中心对齐波峰采样 -> 0.5 Ts 后波谷影子生效，因此默认 pwm_delay_ticks = 0.5（总等效平均延迟 1.0 Ts = 50 us）
     l_h = l_uh * 1e-6
-    a = math.exp(-(r_ohm / l_h) * ts_s)
-    p_z = ((1.0 - a) / r_ohm) / (z - a)
-    delay_z = cmath.exp(-1j * w * ts_s * pwm_delay_ticks)
-    g_ol = c_z * p_z * delay_z
+    d_clamped = 0.0 if (not math.isfinite(pwm_delay_ticks) or pwm_delay_ticks < 0.0) else float(pwm_delay_ticks)
+    n_int = int(math.floor(d_clamped))
+    frac = d_clamped - n_int
+    if r_ohm > 0.0 and l_h > 0.0:
+        a = math.exp(-(r_ohm / l_h) * ts_s)
+        a_pre = math.exp(-(r_ohm / l_h) * (frac * ts_s))
+        a_post = math.exp(-(r_ohm / l_h) * ((1.0 - frac) * ts_s))
+        p_z = (((1.0 - a_post) + a_post * (1.0 - a_pre) / z) / r_ohm) / ((z ** n_int) * (z - a))
+    else:
+        dt_pre = frac * ts_s
+        dt_post = (1.0 - frac) * ts_s
+        p_z = ((dt_post + dt_pre / z) / l_h) / ((z ** n_int) * (z - 1.0))
+    g_ol = c_z * p_z
     t_cl = g_ol / (1.0 + g_ol)
     return t_cl, g_ol
 
@@ -460,9 +474,31 @@ def main() -> int:
     model_ph = unwrap_deg(model_ph_raw)
     model_bw = interp_crossing_logf(model_freqs, model_mag, -3.0)
 
+    # 逐实测频点计算离散模型误差（幅值 dB 与相位 deg）
+    pt_model_t = [
+        discrete_model_closed_loop(p.freq_hz, args.r_ohm, args.l_uh, args.kp, args.ki, args.ts_us * 1e-6, args.pwm_delay)[0]
+        for p in points
+    ]
+    pt_model_mag = [20.0 * math.log10(max(abs(t), 1e-9)) for t in pt_model_t]
+    pt_model_ph_raw = [math.degrees(cmath.phase(t)) for t in pt_model_t]
+    if pt_model_ph_raw[0] > 90.0:
+        pt_model_ph_raw[0] -= 360.0
+    pt_model_ph = unwrap_deg(pt_model_ph_raw)
+    mag_errs = [abs(p.mag_db - m_db) for p, m_db in zip(points, pt_model_mag)]
+    ph_errs = [abs(p.phase_deg - m_ph) for p, m_ph in zip(points, pt_model_ph)]
+    mag_rmse = math.sqrt(sum(e * e for e in mag_errs) / len(mag_errs))
+    ph_rmse = math.sqrt(sum(e * e for e in ph_errs) / len(ph_errs))
+    max_mag_idx = max(range(len(points)), key=lambda idx: mag_errs[idx])
+    max_ph_idx = max(range(len(points)), key=lambda idx: ph_errs[idx])
+
     print("-" * 68)
+    print(f"[BODE] Model Params         : R={args.r_ohm:.3f} Ohm, L={args.l_uh:.1f} uH, Kp={args.kp:.3f}, Ki={args.ki:.1f}, delay={args.pwm_delay:.1f}Ts (+0.5Ts ZOH)")
     print(f"[BODE] Closed-Loop -3 dB BW : {bw_hz:.1f} Hz (Model: {model_bw:.1f} Hz)" if (bw_hz and model_bw) else f"[BODE] Closed-Loop -3 dB BW : {bw_hz} Hz")
     print(f"[BODE] Closed-Loop Peak     : {peak_db:+.2f} dB")
+    print(
+        f"[BODE] Model Fit Error      : Mag RMSE={mag_rmse:.2f} dB (max {mag_errs[max_mag_idx]:.2f} dB @ {points[max_mag_idx].freq_hz:.0f} Hz) | "
+        f"Phase RMSE={ph_rmse:.2f} deg (max {ph_errs[max_ph_idx]:.2f} deg @ {points[max_ph_idx].freq_hz:.0f} Hz)"
+    )
     if fc_ol_hz is not None and pm_deg is not None:
         print(f"[BODE] Open-Loop 0 dB fc    : {fc_ol_hz:.1f} Hz | Worst Phase Margin (PM) = {pm_deg:.1f} deg ({len(ol_crossings)} crossing(s))")
         if len(ol_crossings) > 1:

@@ -234,7 +234,8 @@ bool BSP_Power_ReadInjectedRaw(uint16_t i_raw[3], uint16_t *vbus_raw)
 /* 指示灯、调试脚、时间与临界区封装（让 servo 层零 HAL 依赖） */
 void BSP_Power_SetFaultLed(bool on)
 {
-    HAL_GPIO_WritePin(LED3_GPIO_Port, LED3_Pin, on ? GPIO_PIN_RESET : GPIO_PIN_SET);
+    /* PC6 低有效，首次故障的下降沿用作封波测点。 */
+    LED3_GPIO_Port->BSRR = on ? ((uint32_t)LED3_Pin << 16U) : (uint32_t)LED3_Pin;
 }
 
 void BSP_Power_ToggleHeartbeatLed(void)

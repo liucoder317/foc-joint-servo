@@ -10,8 +10,8 @@
 
 | 验证项目 | 已记录实测结果 | 记录 |
 | --- | --- | --- |
-| **电⁠流⁠频⁠响** | 14 点片内 FRA 扫频，闭环带宽 **604.2 Hz**，相位裕度 **83.9°** | [伯⁠德⁠图](docs/images/m3_current_bode.svg) |
-| **电⁠流⁠阶⁠跃** | 死区前馈 + 实测 R/L，+1 A 上升 **0.550 ms**，超调 **3.47%**（原 12.58%） | [阶⁠跃⁠图](docs/images/m3_step_dt_comp.svg) |
+| **电⁠流⁠频⁠响** | 14 点片内 FRA 扫频，闭环带宽 **604.2 Hz**（离散模型 636.0 Hz，幅值 RMSE **0.17 dB**），相位裕度 **83.9°**（[CSV](docs/assets/m3_fra_50_2000hz.csv)） | [伯⁠德⁠图](docs/images/m3_current_bode.svg) |
+| **电⁠流⁠阶⁠跃** | 8 点 I-V 死区前馈（[CSV](docs/assets/m3_iv_deadtime_8pts.csv)）+ 实测 R/L，+1 A 上升 **0.550 ms**，超调 **3.47%**，模型 RMSE **0.0184 A**（[CSV](docs/assets/m3_step_dt022_kp115_ki996.csv)） | [阶⁠跃⁠图](docs/images/m3_step_dt_comp.svg) |
 | **速⁠度⁠再⁠生** | 0→500 rpm 超调 **7.33%**；1000→0 rpm 母线峰值 **26.79 V**（[CSV](docs/assets/m4_speed_step_500rpm.csv)） | [波⁠形](docs/images/m4_3_speed_step_500rpm.svg) |
 | **总⁠线⁠定⁠位** | CAN 500 kbps / 200 Hz，20 轮误差 **≤ 0.010 rad**（第 2 遍 **0.008 rad**），极差 **≤ 0.008 rad** | [误⁠差⁠图](docs/images/m5_pos_repeat_20cycles.svg) |
 | **急⁠停⁠拔⁠线** | 超时 **54.90 ms** 进 `QUICK_STOP`、**104.67 ms** 回 `IDLE`；拔线锁存 `0x0C` 零自动重启 | [日⁠志](docs/test-log.md) |
@@ -45,6 +45,10 @@
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_tests.ps1
+```
+
+```powershell
+python tools/verify_m3_repro.py
 ```
 
 ```powershell

@@ -12,7 +12,7 @@
 <circle cx="625.7" cy="94.6" r="4.5" fill="#1d4ed8" stroke="#ffffff" stroke-width="1.2"/>
 <circle cx="681.9" cy="82.7" r="4.5" fill="#1d4ed8" stroke="#ffffff" stroke-width="1.2"/>
 <circle cx="288.7" cy="323.0" r="4.5" fill="#b91c1c" stroke="#ffffff" stroke-width="1.2"/>
-<circle cx="232.5" cy="341.0" r="4.5" fill="#b91c1c" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="232.5" cy="341.1" r="4.5" fill="#b91c1c" stroke="#ffffff" stroke-width="1.2"/>
 <circle cx="176.3" cy="354.4" r="4.5" fill="#b91c1c" stroke="#ffffff" stroke-width="1.2"/>
 <circle cx="120.1" cy="368.2" r="4.5" fill="#b91c1c" stroke="#ffffff" stroke-width="1.2"/>
 <text x="78.0" y="418" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="11" fill="#475569">-1.15</text>
@@ -27,5 +27,5 @@
 <text x="68" y="58.0" text-anchor="end" font-family="Segoe UI, sans-serif" font-size="11" fill="#475569">0.73</text>
 <text x="380.0" y="446" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="12" fill="#334155">Id_meas (A)</text>
 <text x="20" y="226.0" text-anchor="middle" transform="rotate(-90 20 226.0)" font-family="Segoe UI, sans-serif" font-size="12" fill="#334155">Vd_eff (V)</text>
-<text x="88" y="74" font-family="Segoe UI, sans-serif" font-size="11" fill="#334155">R2=0.99972 | MaxErr=16.87 mV | T_dead_eff=455 ns</text>
+<text x="88" y="74" font-family="Segoe UI, sans-serif" font-size="11" fill="#334155">R2=0.99972 | MaxErr=16.90 mV | T_dead_eff=456 ns</text>
 </svg>

@@ -1,10 +1,14 @@
 #include "bsp_can.h"
+#include "bsp_can_tx.h"
 
 #include "board_cfg.h"
+#ifndef HOST_TEST
 #include "stm32g4xx_hal.h"
 #include "stm32g4xx_hal_fdcan.h"
+#endif
 
 #include <stddef.h>
+#include <string.h>
 
 #define BSP_CAN_STD_MASK (0x7FFU)  /* 标准标识符全部 11 位参与比较 */
 #define BSP_CAN_FIFO_DEPTH (3U)    /* G431 硬件 FIFO0 深度，帧 */
@@ -19,7 +23,16 @@ _Static_assert((BSP_CAN_RX_CAPACITY & (BSP_CAN_RX_CAPACITY - 1U)) == 0U, "RX cap
 
 static const uint16_t s_rx_ids[] = {0x000U, 0x301U, 0x401U, 0x700U};
 static FDCAN_HandleTypeDef s_fdcan;
+static BspCanTx_t s_tx; /* 发送与恢复均由主循环独占，中断不写发送队列 */
 static bool s_ready; /* 主循环初始化成功后才允许访问外设 */
+static bool s_reconfigure; /* 恢复重配失败仍视为离线，下次退避后重试 */
+/* 同一时刻至多一帧紧急故障在途。周期反馈也可能先观察到它的发送完成位。 */
+static struct
+{
+    uint32_t mask;
+    bool sent;
+    BspCan_Frame_t frame;
+} s_emcy;
 
 /* 中断独写入队计数，主循环独写出队计数。无符号差值在回绕时仍为占用帧数。 */
 static volatile BspCan_Frame_t s_rx[BSP_CAN_RX_CAPACITY];
@@ -48,7 +61,7 @@ static bool configure_controller(void)
             .NominalTimeSeg2 = 3U,
             .StdFiltersNbr = sizeof(s_rx_ids) / sizeof(s_rx_ids[0]),
             .ExtFiltersNbr = 0U,
-            .TxFifoQueueMode = FDCAN_TX_FIFO_OPERATION
+            .TxFifoQueueMode = FDCAN_TX_QUEUE_OPERATION
         }
     };
     if ((__HAL_RCC_GET_FDCAN_SOURCE() != RCC_FDCANCLKSOURCE_PCLK1) ||
@@ -87,12 +100,16 @@ bool BSP_Can_Init(void)
 {
     HAL_NVIC_DisableIRQ(FDCAN1_IT0_IRQn);
     s_ready = false;
+    s_reconfigure = false;
+    s_emcy.mask = 0U;
+    s_emcy.sent = false;
     s_head = 0U;
     s_tail = 0U;
     s_rx_order_seq = 0U;
     s_rx_drops = 0U;
     s_events = (BspCan_Events_t){0};
     s_estop_active = false;
+    BspCanTx_Init(&s_tx);
 
     __HAL_RCC_GPIOA_CLK_ENABLE();
     __HAL_RCC_FDCAN_CONFIG(RCC_FDCANCLKSOURCE_PCLK1);
@@ -219,7 +236,7 @@ bool BSP_Can_IsEstopActive(void)
 
 bool BSP_Can_IsBusOff(void)
 {
-    return s_ready && ((FDCAN1->PSR & FDCAN_PSR_BO) != 0U);
+    return s_reconfigure || (s_ready && ((FDCAN1->PSR & FDCAN_PSR_BO) != 0U));
 }
 
 bool BSP_Can_HasPendingSafety(void)
@@ -230,11 +247,66 @@ bool BSP_Can_HasPendingSafety(void)
            ((FDCAN1->IR & BSP_CAN_IRQ_FLAGS) != 0U) || ((FDCAN1->RXF0S & FDCAN_RXF0S_F0FL) != 0U);
 }
 
+static void sync_tx(void)
+{
+    /* 先读新增请求，再读已挂起请求，避免漏掉两者间的交接。 */
+    const uint32_t txbar = FDCAN1->TXBAR & FDCAN_TXBAR_AR;
+    const uint32_t txbrp = FDCAN1->TXBRP & FDCAN_TXBRP_TRP;
+    const uint32_t txbto = FDCAN1->TXBTO & FDCAN_TXBTO_TO;
+    const uint32_t txbcf = FDCAN1->TXBCF & FDCAN_TXBCF_CF;
+    BspCanTx_SyncSlots(&s_tx, txbrp, txbar, txbto, txbcf);
+    if (((txbar | txbrp) & s_emcy.mask) == 0U && ((txbto | txbcf) & s_emcy.mask) != 0U)
+    {
+        s_emcy.sent = (txbto & s_emcy.mask) != 0U;
+        s_emcy.mask = 0U;
+    }
+}
+
+static bool cancel_pending_tx(void)
+{
+    sync_tx();
+    uint32_t mask = 0U;
+    for (uint32_t i = 0U; i < CAN_TX_SLOTS; i++)
+    {
+        /* 包括软件已提交、硬件尚未报告状态的扫描窗口。 */
+        if (s_tx.slots[i].busy) { mask |= 1U << i; }
+    }
+    if (mask != 0U)
+    {
+        FDCAN1->TXBCR = mask;
+        __DSB();
+    }
+    const uint32_t adding = FDCAN1->TXBAR & FDCAN_TXBAR_AR;
+    const uint32_t pending = FDCAN1->TXBRP & FDCAN_TXBRP_TRP;
+    return ((adding | pending) == 0U) && ((FDCAN1->TXBCF & mask) == mask);
+}
+
 void BSP_Can_RequestRecovery(void)
 {
-    if (BSP_Can_IsBusOff() && ((FDCAN1->CCCR & FDCAN_CCCR_INIT) != 0U))
+    if (!s_reconfigure && (!BSP_Can_IsBusOff() || ((FDCAN1->CCCR & FDCAN_CCCR_INIT) == 0U)))
+    {
+        return;
+    }
+    const bool clean = !s_reconfigure && cancel_pending_tx();
+    BspCanTx_Init(&s_tx);
+    s_emcy.mask = 0U; /* 未确认的故障位仍由上层保留，周期反馈必须重新生成。 */
+    if (clean)
     {
         CLEAR_BIT(FDCAN1->CCCR, FDCAN_CCCR_INIT);
+        return;
+    }
+
+    /* INIT 内取消无法当拍确认时，不带旧请求退出。只屏蔽本外设，不动接收顺序和安全锁存。 */
+    HAL_NVIC_DisableIRQ(FDCAN1_IT0_IRQn);
+    s_ready = false;
+    __HAL_RCC_FDCAN_FORCE_RESET();
+    __HAL_RCC_FDCAN_RELEASE_RESET();
+    HAL_NVIC_ClearPendingIRQ(FDCAN1_IT0_IRQn);
+    s_reconfigure = !configure_controller();
+    if (!s_reconfigure)
+    {
+        s_ready = true;
+        HAL_NVIC_EnableIRQ(FDCAN1_IT0_IRQn);
     }
 }
 
@@ -260,7 +332,22 @@ bool BSP_Can_TryPopRx(BspCan_Frame_t *out)
 bool BSP_Can_TrySend(const BspCan_Frame_t *frame)
 {
     if (!s_ready || (frame == NULL) || (frame->id > BSP_CAN_STD_MASK) || (frame->dlc > 8U) ||
-        BSP_Can_IsBusOff() || (HAL_FDCAN_GetTxFifoFreeLevel(&s_fdcan) == 0U))
+        BSP_Can_IsBusOff())
+    {
+        return false;
+    }
+
+    sync_tx();
+    const bool emergency = frame->id == CAN_TX_EMCY_ID;
+    if (emergency && s_emcy.sent && (s_emcy.frame.dlc == frame->dlc) &&
+        (memcmp(s_emcy.frame.data, frame->data, frame->dlc) == 0))
+    {
+        s_emcy.sent = false;
+        return true;
+    }
+    const uint32_t fqs = FDCAN1->TXFQS;
+    const uint32_t put_index = (fqs & FDCAN_TXFQS_TFQPI) >> FDCAN_TXFQS_TFQPI_Pos;
+    if (!BspCanTx_CanEnqueue(&s_tx, frame->id, (fqs & FDCAN_TXFQS_TFQF) != 0U, put_index))
     {
         return false;
     }
@@ -274,5 +361,23 @@ bool BSP_Can_TrySend(const BspCan_Frame_t *frame)
         .FDFormat = FDCAN_CLASSIC_CAN,
         .TxEventFifoControl = FDCAN_NO_TX_EVENTS
     };
-    return HAL_FDCAN_AddMessageToTxFifoQ(&s_fdcan, &header, frame->data) == HAL_OK;
+    if (HAL_FDCAN_AddMessageToTxFifoQ(&s_fdcan, &header, frame->data) != HAL_OK)
+    {
+        return false;
+    }
+    const uint32_t mask = HAL_FDCAN_GetLatestTxFifoQRequestBuffer(&s_fdcan);
+    if (!BspCanTx_RecordSubmit(&s_tx, mask, frame->id))
+    {
+        FDCAN1->TXBCR = mask & FDCAN_TXBCR_CR;
+        return false;
+    }
+    if (emergency)
+    {
+        /* 故障上报以同一载荷的发送完成为准，单纯入队不能清掉上层待发位。 */
+        s_emcy.frame = *frame;
+        s_emcy.mask = mask;
+        s_emcy.sent = false;
+        return false;
+    }
+    return true;
 }

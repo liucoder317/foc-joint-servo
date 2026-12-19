@@ -236,7 +236,7 @@ def main() -> int:
     parser.add_argument("--vbus", type=float, default=24.0, help="实测母线电压 (V)，默认 24.0")
     parser.add_argument("--ts-us", type=float, default=50.0, help="PWM 周期 (us)，默认 50.0 (20 kHz)")
     parser.add_argument("--bw-hz", type=float, default=500.0, help="目标电流环带宽 (Hz)，默认 500.0")
-    parser.add_argument("--ls-uh", type=float, default=80.0, help="电机相电感 (uH)，默认 80.0")
+    parser.add_argument("--ls-uh", type=float, default=350.0, help="电机实板等效相电感 (uH)，默认 350.0")
     parser.add_argument("--svg", type=Path, default=None, help="可选：输出 I-V 拟合 SVG 图路径")
     args = parser.parse_args()
 

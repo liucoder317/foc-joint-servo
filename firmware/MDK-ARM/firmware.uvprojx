@@ -1568,6 +1568,11 @@
               <FilePath>..\bsp\bsp_can.c</FilePath>
             </File>
             <File>
+              <FileName>bsp_can_tx.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\bsp\bsp_can_tx.c</FilePath>
+            </File>
+            <File>
               <FileName>bsp_power.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\bsp\bsp_power.c</FilePath>

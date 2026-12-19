@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""M3.1-B 锁轴电流环离散 RL + PI 仿真与实机 CSV 对标绘图工具（零第三方依赖）。
+"""锁轴电流环离散 RL + PI 仿真与实机 CSV 对标绘图工具（零第三方依赖）。
 
 功能：
-1. 离线仿真模式（不传 --csv）：按 42EM64 标称 RL 参数与固件同款离散 PI + 电压圆抗饱和，
+1. 离线仿真模式（不传 --csv）：按实板辨识 RL 参数与固件同款离散 PI + 电压圆抗饱和，
+   采用精确分段解析 ZOH 递推（默认 0.5 拍波峰采→波谷更重载延迟 + 0.5 拍 ZOH = 1.0 Ts），
    生成 256 帧（前 32 帧稳态 + 后 224 帧阶跃）理想响应与 SVG 双子图。
 2. 实机对标模式（传入 --csv）：解析串口 921600 导出的 256 帧 CSV
    (seq,id_ref,id_meas,iq_meas,vd_req,vd_eff,vbus,timing_ticks,flags)，
-   自动对齐阶跃时刻、计算上升时间/超调/稳态误差/RMSE 与 ISR 峰值耗时，并输出仿真 vs 实机叠图。
+   自动对齐阶跃时刻、计算上升时间/超调/稳态误差/全段与上升段 RMSE 及 ISR 峰值耗时，并输出仿真 vs 实机叠图。
 """
 
 from __future__ import annotations
@@ -66,13 +67,27 @@ def simulate_current_loop(
     ki: float,
     d_max: float,
     v_debug_max: float,
-    pwm_delay_ticks: int = 1,
+    pwm_delay_ticks: float = 0.5,
 ) -> List[TracePoint]:
-    """精确 ZOH 离散 RL 模型 + 与 firmware/foc/foc_pi.c 一致的条件积分抗饱和。"""
-    a = math.exp(-r_ohm * ts_s / l_h) if (r_ohm > 0.0 and l_h > 0.0) else 0.0
+    """精确分段解析 ZOH 离散 RL 模型 + 与 firmware/foc/foc_pi.c 一致的条件积分抗饱和。
+
+    物理时序（中心对齐 PWM）：
+      - pwm_delay_ticks = 0.5 表示波峰采样计算、半拍后波谷影子寄存器重载生效，
+        叠加 ZOH 自身 0.5 Ts 等效延迟后总数字延迟为 1.0 Ts（与 plot_bode.py 频域口径一致）。
+      - 任意非负实数延迟 d 拆为整数拍 n_int = floor(d) 与小数拍 frac = d - n_int：
+        每拍前半段 frac*Ts 沿用上一拍生效电压，后半段 (1-frac)*Ts 施加当前拍生效电压。
+    """
+    d_clamped = 0.0 if (not math.isfinite(pwm_delay_ticks) or pwm_delay_ticks < 0.0) else float(pwm_delay_ticks)
+    n_int = int(math.floor(d_clamped))
+    frac = d_clamped - n_int
+    dt_pre = frac * ts_s
+    dt_post = (1.0 - frac) * ts_s
+    a_pre = math.exp(-r_ohm * dt_pre / l_h) if (r_ohm > 0.0 and l_h > 0.0 and dt_pre > 0.0) else 1.0
+    a_post = math.exp(-r_ohm * dt_post / l_h) if (r_ohm > 0.0 and l_h > 0.0 and dt_post > 0.0) else 1.0
+
     integ_d = 0.0
     i_d = 0.0
-    v_pipe: List[float] = [0.0] * max(0, pwm_delay_ticks)
+    v_hist: List[float] = [0.0] * (n_int + 2)
     trace: List[TracePoint] = []
 
     v_dbg_clamped = 0.0 if (not math.isfinite(v_debug_max) or v_debug_max < 0.0) else min(v_debug_max, BOARD_CURR_V_DEBUG_MAX_V)
@@ -117,16 +132,21 @@ def simulate_current_loop(
             )
         )
 
-        if pwm_delay_ticks > 0:
-            v_pipe.append(vd_eff)
-            v_applied = v_pipe.pop(0)
-        else:
-            v_applied = vd_eff
+        v_hist.append(vd_eff)
+        v_curr = v_hist[-(1 + n_int)]
+        v_prev = v_hist[-(2 + n_int)]
 
-        if r_ohm > 0.0:
-            i_d = a * i_d + (1.0 - a) * (v_applied / r_ohm)
-        else:
-            i_d += (v_applied / l_h) * ts_s
+        if dt_pre > 0.0:
+            if r_ohm > 0.0:
+                i_d = a_pre * i_d + (1.0 - a_pre) * (v_prev / r_ohm)
+            else:
+                i_d += (v_prev / l_h) * dt_pre
+
+        if dt_post > 0.0:
+            if r_ohm > 0.0:
+                i_d = a_post * i_d + (1.0 - a_post) * (v_curr / r_ohm)
+            else:
+                i_d += (v_curr / l_h) * dt_post
 
     return trace
 
@@ -374,7 +394,7 @@ def render_svg(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="M3.1-B 锁轴电流环仿真与实机 CSV 对标工具")
+    parser = argparse.ArgumentParser(description="锁轴电流环离散仿真与实机 CSV 对标工具")
     parser.add_argument("--csv", type=Path, default=None, help="实机串口导出的 256 帧 CSV 路径")
     parser.add_argument("--out", type=Path, default=Path("tests/build/m3_step_compare.svg"), help="输出 SVG 路径")
     parser.add_argument("--frames", type=int, default=256, help="离线仿真总帧数（默认 256）")
@@ -382,13 +402,18 @@ def main() -> int:
     parser.add_argument("--step-id", type=float, default=1.0, help="离线仿真阶跃目标 Id (A)")
     parser.add_argument("--vbus", type=float, default=24.0, help="离线仿真母线电压 (V)")
     parser.add_argument("--ts-us", type=float, default=50.0, help="控制周期 (us，默认 50)")
-    parser.add_argument("--r-ohm", type=float, default=0.23, help="电机等效相电阻 (Ohm，默认 0.23)")
-    parser.add_argument("--l-uh", type=float, default=80.0, help="电机等效相电感 (uH，默认 80)")
-    parser.add_argument("--kp", type=float, default=0.251, help="电流环 Kp (V/A)")
-    parser.add_argument("--ki", type=float, default=723.0, help="电流环 Ki (V/(A*s))")
+    parser.add_argument("--r-ohm", type=float, default=0.317, help="实板辨识等效相电阻 (Ohm，默认 0.317)")
+    parser.add_argument("--l-uh", type=float, default=350.0, help="实板辨识等效相电感 (uH，默认 350.0)")
+    parser.add_argument("--kp", type=float, default=1.15, help="电流环 Kp (V/A，默认 1.15)")
+    parser.add_argument("--ki", type=float, default=996.0, help="电流环 Ki (V/(A*s)，默认 996.0)")
     parser.add_argument("--d-max", type=float, default=0.90, help="SVPWM 占空比上限 (默认 0.90)")
     parser.add_argument("--v-debug-max", type=float, default=2.0, help="独立调试电压上限 (V)")
-    parser.add_argument("--pwm-delay", type=int, default=1, help="PWM 生效拍延迟（默认 1 拍）")
+    parser.add_argument(
+        "--pwm-delay",
+        type=float,
+        default=0.5,
+        help="除 ZOH(0.5 Ts) 外的采样至影子更新纯延迟拍数（波峰采->波谷更默认 0.5，总延迟 1.0 Ts）",
+    )
     parser.add_argument("--strict", action="store_true", help="实机 CSV 存在故障/断波/丢帧时返回非零退出码")
     args = parser.parse_args()
 
@@ -428,28 +453,34 @@ def main() -> int:
 
     footer = (
         f"Model: R={args.r_ohm:.3f} Ohm, L={args.l_uh:.1f} uH, Kp={args.kp:.3f}, Ki={args.ki:.1f}, "
-        f"V_dbg={args.v_debug_max:.2f} V | Sim rise={sim_m['rise_ms']:.3f} ms, OS={sim_m['overshoot_pct']:.1f}%, SAT={sim_m['sat_frames']}"
+        f"delay={args.pwm_delay:.1f}Ts(+0.5Ts ZOH) | Sim rise={sim_m['rise_ms']:.3f} ms, OS={sim_m['overshoot_pct']:.1f}%"
     )
     exit_code = 0
     if bench is not None:
         quality_warns = check_bench_quality(bench)
         bm = compute_step_metrics(bench, step_idx)
         rmse = math.sqrt(sum((a.id_val - b.id_val) ** 2 for a, b in zip(sim, bench)) / len(bench))
+        rise_end = min(len(bench), step_idx + max(1, int(round(0.002 / ts_s))))
+        rise_n = max(1, rise_end - step_idx)
+        rmse_rise = math.sqrt(
+            sum((a.id_val - b.id_val) ** 2 for a, b in zip(sim[step_idx:rise_end], bench[step_idx:rise_end])) / rise_n
+        )
         tmax_str = f"{bm['max_timing_us']:.2f} us" if bm["max_timing_us"] is not None else "N/A"
         print(
             f"[BENCH] target={bm['target_a']:+.2f} A | rise(10-90%)={bm['rise_ms']:.3f} ms | "
             f"overshoot={bm['overshoot_pct']:.2f}% | ss_err={bm['ss_err_a']:+.4f} A | "
-            f"sat_frames={bm['sat_frames']} | max_timing={tmax_str} | RMSE(sim-bench)={rmse:.4f} A"
+            f"sat_frames={bm['sat_frames']} | max_timing={tmax_str} | "
+            f"RMSE(all/rise2ms)={rmse:.4f}/{rmse_rise:.4f} A"
         )
         if quality_warns:
             print(f"[WARN] CSV 存在异常状态（不适合作为正常闭环验收）: {', '.join(quality_warns)}")
             if args.strict:
                 exit_code = 2
-        footer += f" | Bench rise={bm['rise_ms']:.3f} ms, OS={bm['overshoot_pct']:.1f}%, RMSE={rmse:.4f} A, Tmax={tmax_str}"
-        title = "M3.1-B Locked-Axis Current Loop: Simulation vs Bench"
+        footer += f" | Bench rise={bm['rise_ms']:.3f} ms, OS={bm['overshoot_pct']:.1f}%, RMSE={rmse:.4f} A (rise {rmse_rise:.4f} A), Tmax={tmax_str}"
+        title = "Locked-Axis Current Loop: Discrete Model vs Bench"
         subtitle = f"CSV: {args.csv.name} ({len(bench)} frames @ {1.0 / ts_s / 1000.0:.1f} kHz)"
     else:
-        title = "M3.1-B Locked-Axis Current Loop: Discrete RL + PI Simulation"
+        title = "Locked-Axis Current Loop: Discrete RL + PI Simulation"
         subtitle = f"Offline preview ({len(sim)} frames @ {1.0 / ts_s / 1000.0:.1f} kHz, step={args.step_id:+.2f} A, V_debug_max={args.v_debug_max:.2f} V)"
 
     args.out.parent.mkdir(parents=True, exist_ok=True)

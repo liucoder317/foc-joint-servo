@@ -100,7 +100,30 @@ def is_hal_or_cmsis_header(header: str) -> bool:
     return any(name.startswith(prefix) for prefix in FORBIDDEN_HAL_PREFIXES)
 
 
+def check_can_tx_dependencies(errors: list[str]) -> None:
+    bsp = ROOT / "firmware" / "bsp"
+    adapter = strip_c_comments((bsp / "bsp_can.c").read_text(encoding="utf-8-sig"))
+    if re.search(r"\b(?:HAL_FDCAN_GetTxFifoFreeLevel|FDCAN_TXFQS_TFFL\w*)\b", adapter):
+        errors.append("[CAN-TX] queue capacity must not use the FIFO free level")
+    for name in ("bsp_can_tx.h", "bsp_can_tx.c"):
+        path = bsp / name
+        if not path.is_file():
+            errors.append(f"[LAYER-CAN-TX] missing {path.relative_to(ROOT)}")
+            continue
+        allowed = {"<stdbool.h>", "<stdint.h>", "<stddef.h>"}
+        if path.suffix == ".c":
+            allowed.add('"bsp_can_tx.h"')
+        text = strip_c_comments(path.read_text(encoding="utf-8-sig").replace("\\\n", ""))
+        for lineno, line in enumerate(text.splitlines(), 1):
+            include = re.match(r"^\s*#\s*include(?:_next)?\b(.*)", line)
+            if include and include.group(1).strip() not in allowed:
+                errors.append(f"[LAYER-CAN-TX] {name}:{lineno}: forbidden include {include.group(1).strip()}")
+            if re.search(r"\b(?:HAL_|__HAL_|LL_|FDCAN[0-9_]|CMSIS_|NVIC_|__DSB\b|__DMB\b|__ISB\b)", line):
+                errors.append(f"[LAYER-CAN-TX] {name}:{lineno}: hardware dependency")
+
+
 def check_layer_dependencies(errors: list[str]) -> None:
+    check_can_tx_dependencies(errors)
     foc_dir = ROOT / "firmware" / "foc"
     if foc_dir.is_dir():
         for path in sorted(foc_dir.iterdir()):
@@ -367,6 +390,7 @@ def check_cppcheck(errors: list[str]) -> None:
         "-Ifirmware/bsp",
         "firmware/foc",
         "firmware/servo",
+        "firmware/bsp/bsp_can_tx.c",
     ]
     comm_dir = ROOT / "firmware" / "comm"
     if comm_dir.is_dir():
