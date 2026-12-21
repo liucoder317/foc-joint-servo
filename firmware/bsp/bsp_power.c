@@ -45,6 +45,18 @@ bool BSP_Power_InitAnalog(void)
         return false;
     }
 
+    /* 将空闲排针 PA15(H16) 配成故障/封波镜像测点（低有效，与 PC6 同电平，不影响 SWD） */
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    GPIO_PinState fault_tp_level =
+        ((LED3_GPIO_Port->ODR & LED3_Pin) != 0U) ? GPIO_PIN_SET : GPIO_PIN_RESET;
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_15, fault_tp_level);
+    GPIO_InitTypeDef fault_tp = {0};
+    fault_tp.Pin = GPIO_PIN_15;
+    fault_tp.Mode = GPIO_MODE_OUTPUT_PP;
+    fault_tp.Pull = GPIO_NOPULL;
+    fault_tp.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(GPIOA, &fault_tp);
+
     return true;
 }
 
@@ -234,8 +246,9 @@ bool BSP_Power_ReadInjectedRaw(uint16_t i_raw[3], uint16_t *vbus_raw)
 /* 指示灯、调试脚、时间与临界区封装（让 servo 层零 HAL 依赖） */
 void BSP_Power_SetFaultLed(bool on)
 {
-    /* PC6 低有效，首次故障的下降沿用作封波测点。 */
+    /* PC6 与 PA15(H16 排针镜像) 均低有效，首次故障的下降沿用作封波测点。 */
     LED3_GPIO_Port->BSRR = on ? ((uint32_t)LED3_Pin << 16U) : (uint32_t)LED3_Pin;
+    GPIOA->BSRR = on ? ((uint32_t)GPIO_PIN_15 << 16U) : (uint32_t)GPIO_PIN_15;
 }
 
 void BSP_Power_ToggleHeartbeatLed(void)
