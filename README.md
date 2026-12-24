@@ -67,12 +67,11 @@ python tools/bench_can_m5.py monitor
   2. 力矩域 MIT 阻抗控制 + ABZ-PLL 速度观测器 + I²t 热模型与重力补偿；
   3. 已与 [can-motion-hub](https://github.com/liucoder317/can-motion-hub) 完成 `G0B1 ↔ G431` 双板 75～80% 负载 30 轮急停延迟实测（`max 383.7 µs ≤ 1 ms`，详见 [双板实测日志](https://github.com/liucoder317/can-motion-hub/blob/main/docs/test-log.md)），下一步推进三板通电联调、100～1000 轮双轴压测与限能夹具受控 Bus-Off。
 
-### 3D 装机与摆臂台架示意（v2.0 方案模型）
+### 3D 装机评审模型
 
-> 以下页面为**结构装机与 v2.0 力矩/阻抗台架方案示意**，用于评审硬件布局与力学标定模型，不代表 v2.0 已完成实机标定验收。
+> 以下页面为**结构装机方案示意**，用于评审硬件布局与编码器装配，不代表 v2.0 已完成实机标定验收。
 
 - **3D 关节与手轮装机模型**（支持裸轴 / 加装手轮切换、编码器剖视与轴向分解）：[在线打开 3D 模型](https://liucoder317.github.io/demos/foc-joint-review.html)
-- **v2.0 摆臂力矩标定台架示意**（42EM64 摆臂负载与 Kt 标定力学交互示意）：[在线打开交互台架](https://liucoder317.github.io/demos/foc-swing-arm.html)
 
 [![单关节 FOC 伺服驱动器三维装配预览](docs/images/foc_joint_review_preview.webp)](https://liucoder317.github.io/demos/foc-joint-review.html)
 
