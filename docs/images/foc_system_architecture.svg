@@ -114,7 +114,7 @@
   <!-- ===================================================================== -->
   <rect x="502" y="88" width="552" height="368" rx="3" fill="#F2F8F9" stroke="#0F5C66" stroke-width="1.5" stroke-dasharray="6 3"/>
   <text x="518" y="111" class="sans z-lbl" fill="#0F5C66">20 kHz 电流快环（CCMRAM）· <tspan class="mono">foc/</tspan></text>
-  <text x="1038" y="111" text-anchor="end" class="mono z-meta" fill="#0F5C66">TRGO2→CCR 14.51 µs · 全 ISR max 28.00 µs</text>
+  <text x="1038" y="111" text-anchor="end" class="mono z-meta" fill="#0F5C66">TRGO2→CCR 14.51 µs · 全 ISR max 28.08 µs</text>
 
   <!-- Current Loop Hero Box -->
   <rect x="522" y="154" width="168" height="92" rx="3" fill="#0F5C66" stroke="#0A434B" stroke-width="1.2"/>
@@ -231,7 +231,7 @@
   <text x="156" y="605" class="mono b-sub">IDLE / ENABLED / FAULT</text>
   <text x="156" y="624" class="mono b-muted">0x000 独立槽 + rx_order_seq</text>
   <text x="156" y="643" class="sans b-muted">拔线锁 0x0C · 2 s 不自动重启</text>
-  <text x="156" y="661" class="sans b-muted">双板 30 轮急停 max 383.7 µs</text>
+  <text x="156" y="661" class="sans b-muted">三板 100 轮急停 max 400.2 µs</text>
 
   <rect x="288" y="558" width="230" height="114" rx="3" fill="#FFFFFF" stroke="#D98F89" stroke-width="1.2"/>
   <text x="403" y="584" class="sans b-title-red">两级过流与母线保护</text>
@@ -264,7 +264,7 @@
   <text x="931" y="608" class="sans b-sub">波峰 OC4REF 同步触发</text>
   <text x="931" y="628" class="sans b-muted">MOE=0 封波后采样不冻结</text>
   <text x="931" y="648" class="mono b-muted">20 kHz 同步采 ia, ib, ic, Vbus</text>
-  <text x="931" y="668" class="mono b-muted">884,757 拍 0 超时</text>
+  <text x="931" y="668" class="mono b-muted">3,994,415 拍 0 超时</text>
 
 
   <!-- ===================================================================== -->
