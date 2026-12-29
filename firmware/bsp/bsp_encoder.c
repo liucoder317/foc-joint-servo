@@ -25,6 +25,7 @@
 static bool s_enc_inited = false;
 static uint32_t s_last_cs_high_cyc = 0U;
 
+/* 使能 Cortex-M4 DWT 周期计数器供 SPI 时序与高精度测时使用 */
 static void bsp_enc_enable_dwt(void)
 {
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
@@ -49,11 +50,13 @@ static bool bsp_enc_delay_cycles_checked(uint32_t cycles)
     return true;
 }
 
+/* 拉低 PA4 软件片选（ENC_CS）启动 SPI 帧传输 */
 static inline void bsp_enc_cs_low(void)
 {
     GPIOA->BSRR = ((uint32_t)GPIO_PIN_4 << 16U);
 }
 
+/* 拉高 PA4 软件片选（ENC_CS）结束 SPI 帧并记录释放周期供帧间隔保护 */
 static inline void bsp_enc_cs_high(void)
 {
     GPIOA->BSRR = (uint32_t)GPIO_PIN_4;

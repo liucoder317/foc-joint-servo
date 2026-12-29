@@ -14,6 +14,7 @@ static uint8_t s_ocp_sw_cnt = 0U;
 static uint8_t s_ovp_cnt = 0U;
 static uint8_t s_uvp_cnt = 0U;
 
+/* 在已持有全中断临界区的前提下清空故障掩码、首因、消抖计数并熄灭故障灯 */
 static void clear_fault_locked(void)
 {
     s_fault_mask = SERVO_FAULT_NONE;

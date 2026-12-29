@@ -28,13 +28,6 @@ static float clamp_vq(float vq_v, float vq_max_v)
     return vq_v;
 }
 
-/**
- * @brief 初始化 VF 开环控制状态
- * @param ctx            开环状态结构体指针
- * @param vq_v           初始 q 轴电压幅值 (V)
- * @param omega_e_rad_s  初始电角速度 (rad/s)，正值正转、负值反转
- * @param vq_max_v       允许的最大电压上限 (V)
- */
 void Servo_OpenLoop_Init(ServoOpenLoop_t *ctx, float vq_v, float omega_e_rad_s, float vq_max_v)
 {
     if (ctx == NULL)
@@ -59,9 +52,6 @@ void Servo_OpenLoop_Init(ServoOpenLoop_t *ctx, float vq_v, float omega_e_rad_s, 
     Servo_OpenLoop_SetTarget(ctx, vq_v, omega_e_rad_s);
 }
 
-/**
- * @brief 运行中安全更新开环电压与电角速度（支持调试窗口在线调参和换向）
- */
 void Servo_OpenLoop_SetTarget(ServoOpenLoop_t *ctx, float vq_v, float omega_e_rad_s)
 {
     if (ctx == NULL)
@@ -88,13 +78,6 @@ void Servo_OpenLoop_SetTarget(ServoOpenLoop_t *ctx, float vq_v, float omega_e_ra
     }
 }
 
-/**
- * @brief  单步推进 VF 开环电角度并计算三相 SVPWM 占空比（在 20 kHz 中断调用）
- * @param  ctx     开环状态结构体指针
- * @param  dt_s    控制周期 (s)，20 kHz 时为 50e-6 s
- * @param  vbus_v  当前母线电压 (V)
- * @return 三相 PWM 占空比 [0, 1]；入参非法时返回 50% 零矢量
- */
 FocDuty_t Servo_OpenLoop_Step(ServoOpenLoop_t *ctx, float dt_s, float vbus_v)
 {
     /* 安全零矢量：三相均为 50% 占空比，相间压差为 0 V，电机零力矩 */

@@ -32,12 +32,14 @@ static uint16_t s_spi_buf[BOARD_ZCAL_SAMPLES];
 static uint16_t s_abz_buf[BOARD_ZCAL_SAMPLES];
 static uint32_t s_sample_cnt = 0U;
 
+/* 计算 16 位 ABZ 原始计数的回绕安全有符号差值 (a - b)，单位：格 */
 static int16_t abz_diff(uint16_t a, uint16_t b)
 {
     /* 16 位回绕差分：TIM4 ARR = 0xFFFF，单段位移远小于 32768 格 */
     return (int16_t)(uint16_t)(a - b);
 }
 
+/* 切换标定子状态并清零本阶段计时与静止窗极差统计 */
 static void enter_state(ServoZeroCalState_t st)
 {
     s_res.state = (uint8_t)st;
@@ -48,12 +50,14 @@ static void enter_state(ServoZeroCalState_t st)
     s_settle_max_d = 0;
 }
 
+/* 记录标定错误码并切入 ZCAL_ST_FAIL 终态 */
 static void fail_with(ServoZeroCalErr_t err)
 {
     s_res.err = (uint8_t)err;
     enter_state(ZCAL_ST_FAIL);
 }
 
+/* 按当前标定阶段与斜坡进度生成 STATIC_VEC 开波请求、电压(V)与电角度(rad) */
 static void fill_output(ServoZeroCalOut_t *out)
 {
     const float ramp_k = (float)s_t_ms / (float)BOARD_ZCAL_RAMP_MS;
@@ -151,6 +155,7 @@ static bool finish_two_sides(uint16_t lock_pos)
     return true;
 }
 
+/* 检测多帧 SPI 原始读数是否整窗卡死在全 0x0000 或全 0xFFFF 坏轨，是则返回 true */
 static bool spi_window_is_stuck_rail(const uint16_t *spi_raw, uint32_t n)
 {
     if ((spi_raw == NULL) || (n < 2U))
@@ -173,6 +178,11 @@ static bool spi_window_is_stuck_rail(const uint16_t *spi_raw, uint32_t n)
     return all_zero || all_ffff;
 }
 
+/**
+ * @brief  校验全部封波态 SPI+ABZ 快照并原子提交新的运行期电零位偏移
+ * @note   环形均值计算放在临界区外；最终在 PRIMASK 内复核软件故障、硬件 Break、MOE 与代际号。
+ * @param  expected_epoch  采集阶段锁定的标定代际号（防跨轮提交）
+ */
 static void finish_samples(uint32_t expected_epoch)
 {
     uint16_t spi_lock = 0U;

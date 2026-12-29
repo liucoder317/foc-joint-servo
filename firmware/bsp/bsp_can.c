@@ -43,6 +43,7 @@ static volatile uint32_t s_rx_drops;     /* 普通队列满累计丢帧数 */
 static volatile BspCan_Events_t s_events;
 static volatile bool s_estop_active;     /* 外部安全请求电平，独立于待消费事件 */
 
+/* 按 500 kbps 经典 CAN 参数初始化 FDCAN1、精确标准帧滤波器、FIFO0 阻塞模式与中断并启动 */
 static bool configure_controller(void)
 {
     /* 170 MHz / 17 / (1 + 16 + 3) = 500 kbit/s，采样点 17/20。 */
@@ -140,6 +141,11 @@ bool BSP_Can_Init(void)
     return true;
 }
 
+/**
+ * @brief  在 FDCAN1 接收中断中校验标准数据帧并分流至安全事件槽或普通环形接收队列
+ * @param  header  HAL 读取到的接收帧头只读指针
+ * @param  data    接收载荷字节数组指针
+ */
 static void receive_frame(const FDCAN_RxHeaderTypeDef *header, const uint8_t *data)
 {
     const uint32_t order = ++s_rx_order_seq;
@@ -186,11 +192,12 @@ void FDCAN1_IT0_IRQHandler(void)
 {
     /* 只清本次快照置位的写一清零位，新到帧会再次挂起中断。 */
     const uint32_t flags = FDCAN1->IR & BSP_CAN_IRQ_FLAGS;
-    FDCAN1->IR = flags;
     if ((flags & FDCAN_IR_RF0L) != 0U)
     {
+        /* 先发布再清硬件位，ADC/Break 即使在交接中抢占也能观测到丢帧。 */
         s_events.rf0l = true;
     }
+    FDCAN1->IR = flags;
     /* BO 在进入和退出离线态时均会置位，恢复沿不能重新报故障。 */
     if (((flags & FDCAN_IR_BO) != 0U) && ((FDCAN1->PSR & FDCAN_PSR_BO) != 0U))
     {
@@ -239,6 +246,11 @@ bool BSP_Can_IsBusOff(void)
     return s_reconfigure || (s_ready && ((FDCAN1->PSR & FDCAN_PSR_BO) != 0U));
 }
 
+bool BSP_Can_RxLossPendingLocked(void)
+{
+    return s_events.rf0l || (s_ready && ((FDCAN1->IR & FDCAN_IR_RF0L) != 0U));
+}
+
 bool BSP_Can_HasPendingSafety(void)
 {
     /* 提交临界区可能已经屏蔽 CAN，尚未分类的硬件帧也暂缓开波和复位。 */
@@ -247,6 +259,7 @@ bool BSP_Can_HasPendingSafety(void)
            ((FDCAN1->IR & BSP_CAN_IRQ_FLAGS) != 0U) || ((FDCAN1->RXF0S & FDCAN_RXF0S_F0FL) != 0U);
 }
 
+/* 读取硬件发送状态寄存器同步本地 3 槽位镜像，并更新在途 EMCY 帧发送完成标志 */
 static void sync_tx(void)
 {
     /* 先读新增请求，再读已挂起请求，避免漏掉两者间的交接。 */
@@ -262,6 +275,7 @@ static void sync_tx(void)
     }
 }
 
+/* 取消当前所有已登记占用的发送槽并校验硬件挂起位已清零且取消标志置位，全部清净返回 true */
 static bool cancel_pending_tx(void)
 {
     sync_tx();

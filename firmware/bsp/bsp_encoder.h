@@ -4,25 +4,44 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* 初始化 TIM4 (PB6/PB7 4 倍频正交编码器, ARR=0xFFFF, ICFilter=6)、
- * SPI1 (PB3/PB4/PB5 Mode 3 16-bit 1.328 MHz)、PA4 软件 CS (默认拉高) 与 PB8 Z 相输入，
- * 并校验 PWR->CR3.UCPD_DBDIS == 1。 */
+/**
+ * @brief  初始化编码器相关外设（TIM4 正交编码器、SPI1 Mode 3 16 位、PA4 软件 CS、PB8 Z 相与 DWT）
+ * @note   同时强校验并关闭 UCPD 死电池下拉（PWR->CR3.UCPD_DBDIS == 1），防拉偏 PB4/PB6。
+ * @return true 表示全部外设初始化成功；false 表示无法关闭 UCPD 死电池下拉
+ */
 bool BSP_Encoder_Init(void);
 
-/* 20 kHz 快环/慢环直读 TIM4 16 位原始计数 (0..65535)，零 HAL 开销 */
+/**
+ * @brief  直接读取硬件 TIM4 16 位正交编码器原始计数值（20 kHz 快环与慢环调用，零 HAL 开销）
+ * @return 当前 16 位原始 ABZ 计数，范围 [0, 65535]，单位：格
+ */
 uint16_t BSP_Encoder_ReadAbzCnt(void);
 
-/* 仅在初始化/冷启动种子态 (MOE == 0) 写入 TIM4->CNT 初始值 */
+/**
+ * @brief  向硬件 TIM4->CNT 写入初始 ABZ 计数值（仅在初始化或 MOE=0 冷启动种子态调用）
+ * @param  cnt  待写入的 16 位初始计数值，单位：格
+ */
 void BSP_Encoder_WriteAbzCnt(uint16_t cnt);
 
-/* 读取 PB8 Z 相实时电平 (true=高电平, false=低电平)，仅诊断观测 */
+/**
+ * @brief  读取 PB8 编码器 Z 相脉冲引脚的实时电平（仅诊断观测使用）
+ * @return true 表示高电平；false 表示低电平
+ */
 bool BSP_Encoder_ReadZPin(void);
 
-/* 仅在 INIT/IDLE (MOE == 0) 态调用：按 KTH7823 SPI Mode 3 发 0x0000 读 16 位原始帧，
- * 含 DWT 精确 CS 建立/保持/帧间隔延时与有界微秒超时；绝不在 20 kHz ISR 中调用。 */
+/**
+ * @brief  按 KTH7823 SPI Mode 3 协议发送 0x0000 并阻塞读取 16 位绝对角原始帧（含 CS 时序与有界超时）
+ * @note   仅允许在 INIT/IDLE（MOE=0）安全封波态调用，严禁在 20 kHz ISR 中调用。
+ * @param  out_raw     输出 16 位 SPI 原始角度帧指针，单位：SPI 计数
+ * @param  timeout_us  单次读帧超时上限，单位：us（须 > 0，内部上限钳位至 100000 us）
+ * @return true 表示在时限内完成单帧读取；false 表示未初始化、指针/超时非法或硬件/DWT 超时
+ */
 bool BSP_Encoder_ReadSpiRaw(uint16_t *out_raw, uint32_t timeout_us);
 
-/* 读取 170 MHz DWT 32 位自由运行周期计数（供冷启动精确 15 ms 静止窗调度与核验） */
+/**
+ * @brief  读取 170 MHz DWT 32 位自由运行周期计数器（用于高精度静止窗调度与快环断档检测）
+ * @return 当前 DWT->CYCCNT 计数值，单位：CPU 时钟周期（170 周期 = 1 us）
+ */
 uint32_t BSP_Encoder_GetCycles(void);
 
 #endif /* BSP_ENCODER_H */

@@ -142,6 +142,19 @@
 #define BOARD_IRQ_MAX_GAP_CYCLES (38250UL)        /* DWT 间隔 >= 4.5 拍 (225 us @ 170 MHz) 即整 IRQ 缺失 */
 /* 位置外环复用速度环硬上限，毫秒门限已预留 1 ms 时基量化余量。 */
 #define BOARD_POS_KP (18.0f)                         /* 位置比例增益，1/s */
+#ifndef BOARD_SWING_GAP_DIAG
+#define BOARD_SWING_GAP_DIAG 0 /* 1=摆臂 GAP 对账与 Watch 现场；封板置 0 编译移除 */
+#endif
+#ifndef BOARD_SLOW_PROF
+#define BOARD_SLOW_PROF 0 /* 仅剖析摆臂有效拟合拍；置 0 时移除打点、读口和 Watch 快照 */
+#endif
+#define BOARD_SWING_POS_KP (26.0f)                   /* 摆臂扫描位置比例增益，1/s */
+#define BOARD_SWING_SPEED_KP (0.29f)                 /* 巡航速度比例增益，A/(rad/s) */
+#define BOARD_SWING_SPEED_KI (15.0f)                 /* 实际位移误差积分增益，A/rad */
+#define BOARD_SWING_ACCEL_RAD_S2 (2.90f)             /* 仅摆臂开波锁存，rad/s² */
+#define BOARD_SWING_HOLD_POS_KP (6.0f)               /* 摆臂终点停稳位置比例增益，1/s */
+#define BOARD_SWING_HOLD_SPEED_KP (0.08f)            /* 摆臂终点停稳测速比例增益，A/(rad/s) */
+#define BOARD_SWING_HOLD_SPEED_KI (1.0f)             /* 摆臂终点停稳测速积分增益，A/rad */
 #define BOARD_POS_DEFAULT_RPM (600.0f)               /* 默认速度上限，rpm */
 #define BOARD_POS_ACCEL_RPM_S (2000.0f)              /* 默认加减速度，rpm/s */
 #define BOARD_POS_CMD_TIMEOUT_MS (51U)               /* 目标失效时间，ms */

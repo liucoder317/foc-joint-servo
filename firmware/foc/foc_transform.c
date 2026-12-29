@@ -14,6 +14,7 @@
 #define FOC_TRANS_SLOW_FUNC
 #endif
 
+/* 电角度超出快速归约范围或非有限时，回退至标准库 sinf/cosf 并留置 Flash 执行 */
 FOC_TRANS_SLOW_FUNC static FocSinCos_t foc_sincos_fallback(float theta_rad)
 {
     FocSinCos_t sc;
@@ -22,6 +23,10 @@ FOC_TRANS_SLOW_FUNC static FocSinCos_t foc_sincos_fallback(float theta_rad)
     return sc;
 }
 
+/* 与散装加载文件中的快环段一致，避免链接优化把同一多项式复制到多个调用点。 */
+#if defined(__ARMCC_VERSION)
+__attribute__((noinline, section(".text.FOC_SinCos")))
+#endif
 FocSinCos_t FOC_SinCos(float theta_rad)
 {
     if (!isfinite(theta_rad) || (theta_rad > FOC_SINCOS_FAST_LIMIT) || (theta_rad < -FOC_SINCOS_FAST_LIMIT))

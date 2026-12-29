@@ -93,6 +93,59 @@ FocSpeedPiOut_t FOC_SpeedPi_StepAsym(FocSpeedPi_t *pi,
                                      float iq_max);
 
 /**
+ * @brief  执行一拍带电流前馈的非对称限幅速度 PI（1 kHz 慢环）。
+ * @param  pi               速度 PI 状态，kp、ki 非负
+ * @param  speed_reference  目标机械角速度，rad/s
+ * @param  speed_measured   实测机械角速度，rad/s
+ * @param  dt_s             控制周期，s，非负
+ * @param  iq_min           允许电流下限，A，须 <= 0
+ * @param  iq_max           允许电流上限，A，须 >= 0
+ * @param  iq_ff            已限幅的合成前馈，A
+ * @param  quick_stop       快停时屏蔽前馈并清积分，比例制动受调用方给定围栏约束
+ * @return 总请求与限幅后电流（A）、饱和及有效标志。非法输入或试算溢出返回无效零值且不改积分。
+ * @note   双向封锁 [0, 0] 时输出与积分均归零。正常拍按含前馈的总请求判定抗饱和。
+ */
+FocSpeedPiOut_t FOC_SpeedPi_StepAsymWithFf(FocSpeedPi_t *pi,
+                                           float speed_reference, float speed_measured, float dt_s,
+                                           float iq_min, float iq_max, float iq_ff, bool quick_stop);
+
+/* 位置残差折算到 1 ms 窗，两个状态均以 rad/s 表示。 */
+typedef struct
+{
+    float residual;
+    float speed;
+} FocSwingObserver_t;
+
+/**
+ * @brief 更新摆臂比例反馈的 α-β 观测器，换向不重置。
+ * @param observer 两状态，首次使用前置零
+ * @param displacement_speed 实测位移除以窗长，rad/s
+ * @param regular 是否为已建锚后的完整 1 ms 窗；否则重锚清零
+ * @return 非有限输入或试算溢出时成对清零并返回 false。
+ */
+bool FOC_SwingObserver_Step(FocSwingObserver_t *observer, float displacement_speed, bool regular);
+
+/**
+ * @brief 根据规划速度计算摆臂速度比例增益的平滑倍率。
+ * @param planned 不含位置纠偏的规划速度，rad/s
+ * @return 有限输入返回 [0.75, 1]，非法输入返回 NaN，使 PI 拒绝发布。
+ */
+float FOC_SwingGainScale(float planned);
+
+/**
+ * @brief 摆臂扫描速度 PI。P 使用观测速度，I 使用独立的位移误差。
+ * @param pi 速度 PI 状态，kp、ki 非负
+ * @param reference 目标速度，rad/s
+ * @param measured 观测速度，rad/s
+ * @param error_rad 本窗目标位移减实测位移，rad，建锚拍为零
+ * @param iq_min 允许电流下限，A，须 <= 0
+ * @param iq_max 允许电流上限，A，须 >= 0
+ * @return 无前馈的围栏限幅结果，非法输入返回无效零值，保留积分。
+ */
+FocSpeedPiOut_t FOC_SpeedPi_StepDisplacement(FocSpeedPi_t *pi, float reference, float measured,
+                                            float error_rad, float iq_min, float iq_max);
+
+/**
  * @brief  执行一拍速度参考斜坡限幅（1 kHz 慢环调用）
  * @note   先校验指针、全部有限输入、max_accel_rad_s2 > 0 与 dt_s >= 0，随后对 dt_s == 0.0f 直接
  *         保值返回 true（不计算差值，避免极端输入差值溢出冲突）；其余情况校验 max_step 与 diff 有限，

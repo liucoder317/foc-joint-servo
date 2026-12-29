@@ -37,6 +37,15 @@ void FOC_Fra_Abort(FocFra_t *fra)
     fra->acc_meas_cos = 0.0f;
 }
 
+/**
+ * @brief  将目标时长圆整为最接近的整数个正弦周期对应的采样拍数
+ * @param  fs_hz        控制环采样率，单位：Hz
+ * @param  freq_hz      当前频点频率，单位：Hz
+ * @param  target_s     期望持续时长，单位：s
+ * @param  allow_zero   是否允许 target_s <= 0 时返回 0 拍（预热阶段为 true，测量阶段为 false）
+ * @param  out_samples  输出整数周期总拍数指针（非零时至少 4 拍，上限 FOC_FRA_MAX_SAMPLES）
+ * @return true 表示换算合法且未溢出；false 表示指针非法或拍数超限
+ */
 static bool calc_integer_period_samples(float fs_hz,
                                         float freq_hz,
                                         float target_s,

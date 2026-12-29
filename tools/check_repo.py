@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import pathlib
 import re
 import shutil
@@ -91,6 +92,7 @@ LOCAL_LEAK_PATTERNS_FILE = ROOT / ".local_leak_patterns.txt"
 
 INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^">]+)[">]')
 USER_CODE_RE = re.compile(r"/\*\s*USER CODE (BEGIN|END)\s+([^\s*]+(?:\s+[^\s*]+)*)\s*\*/")
+HUMAN_TODO_RE = re.compile(r"\bTODO\s*\(\s*human\s*\)", re.IGNORECASE)
 
 
 def is_hal_or_cmsis_header(header: str) -> bool:
@@ -122,10 +124,11 @@ def check_can_tx_dependencies(errors: list[str]) -> None:
                 errors.append(f"[LAYER-CAN-TX] {name}:{lineno}: hardware dependency")
 
 
-def check_layer_dependencies(errors: list[str]) -> None:
-    check_can_tx_dependencies(errors)
+def check_layer_dependencies(errors: list[str], module=None) -> None:
+    if module in (None, "can"):
+        check_can_tx_dependencies(errors)
     foc_dir = ROOT / "firmware" / "foc"
-    if foc_dir.is_dir():
+    if module in (None, "foc") and foc_dir.is_dir():
         for path in sorted(foc_dir.iterdir()):
             if path.suffix not in {".c", ".h"}:
                 continue
@@ -141,7 +144,7 @@ def check_layer_dependencies(errors: list[str]) -> None:
                     )
 
     servo_dir = ROOT / "firmware" / "servo"
-    if servo_dir.is_dir():
+    if module in (None, "servo") and servo_dir.is_dir():
         for path in sorted(servo_dir.iterdir()):
             if path.suffix not in {".c", ".h"}:
                 continue
@@ -156,7 +159,7 @@ def check_layer_dependencies(errors: list[str]) -> None:
                     )
 
     comm_dir = ROOT / "firmware" / "comm"
-    if comm_dir.is_dir():
+    if module in (None, "comm") and comm_dir.is_dir():
         for path in sorted(comm_dir.iterdir()):
             if path.suffix not in {".c", ".h"}:
                 continue
@@ -171,7 +174,7 @@ def check_layer_dependencies(errors: list[str]) -> None:
                     )
 
     can_proto_dir = ROOT / "common" / "can_proto"
-    if can_proto_dir.is_dir():
+    if module in (None, "can") and can_proto_dir.is_dir():
         for path in sorted(can_proto_dir.iterdir()):
             if path.suffix not in {".c", ".h"}:
                 continue
@@ -242,8 +245,9 @@ def check_fault_hard_disable(errors: list[str]) -> None:
 
 
 def check_forbidden_tech_and_cubemx_markers(errors: list[str]) -> None:
-    for sub in ("foc", "servo", "bsp", "comm", "Core"):
-        sub_dir = ROOT / "firmware" / sub
+    scan_dirs = [ROOT / "firmware" / sub for sub in ("foc", "servo", "bsp", "comm", "Core")]
+    scan_dirs.append(ROOT / "common" / "can_proto")
+    for sub_dir in scan_dirs:
         if not sub_dir.is_dir():
             continue
         for path in sorted(sub_dir.rglob("*")):
@@ -254,6 +258,8 @@ def check_forbidden_tech_and_cubemx_markers(errors: list[str]) -> None:
                 for label, rx in FORBIDDEN_TECH_PATTERNS:
                     if rx.search(line):
                         errors.append(f"[TECH-POLICY] {path.relative_to(ROOT)}:{lineno}: forbidden {label}")
+                if HUMAN_TODO_RE.search(line):
+                    errors.append(f"[TODO-HUMAN] {path.relative_to(ROOT)}:{lineno}: unresolved hand-written marker")
 
     core_dir = ROOT / "firmware" / "Core"
     if core_dir.is_dir():
@@ -287,9 +293,9 @@ def strip_c_comments(text: str) -> str:
     return LINE_COMMENT_RE.sub("", no_block)
 
 
-def check_isr_and_float_discipline(errors: list[str]) -> None:
+def check_isr_and_float_discipline(errors: list[str], module=None) -> None:
     app_path = ROOT / "firmware" / "servo" / "servo_app.c"
-    if app_path.is_file():
+    if module in (None, "servo") and app_path.is_file():
         app_text = strip_c_comments(app_path.read_text(encoding="utf-8", errors="replace"))
         for isr_fn in ("Servo_App_OnAdcIrq", "Servo_App_OnBreakIrq"):
             body = extract_c_function_body(app_text, isr_fn)
@@ -298,6 +304,8 @@ def check_isr_and_float_discipline(errors: list[str]) -> None:
 
     float_dirs = [ROOT / "firmware" / "foc", ROOT / "firmware" / "servo", ROOT / "common" / "can_proto"]
     for sub_dir in float_dirs:
+        if module and sub_dir.name != ("can_proto" if module == "can" else module):
+            continue
         if not sub_dir.is_dir():
             continue
         for path in sorted(sub_dir.glob("*.c")):
@@ -372,10 +380,72 @@ def check_git_hygiene_and_leaks(errors: list[str]) -> None:
                     errors.append(f"[PRIVATE-LEAK] {rel_norm}:{lineno}: leaked private reference '{secret}'")
 
 
-def check_cppcheck(errors: list[str]) -> None:
+PUBLIC_FUNC_DECL_RE = re.compile(
+    r"^(?:const\s+)?[A-Za-z_]\w*\s*\*?\s*([A-Z][A-Za-z0-9_]*)\s*\("
+)
+
+
+def check_public_header_doxygen(errors: list[str], module=None) -> None:
+    scan_dirs = [ROOT / "firmware" / sub for sub in ("foc", "servo", "bsp", "comm")]
+    scan_dirs.append(ROOT / "common" / "can_proto")
+    for sub_dir in scan_dirs:
+        if module and sub_dir.name not in (("can_proto", "bsp") if module == "can" else (module,)):
+            continue
+        if not sub_dir.is_dir():
+            continue
+        for path in sorted(sub_dir.glob("*.h")):
+            if path.name == "board_cfg.h":
+                continue
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            in_block = False
+            for idx, raw in enumerate(lines):
+                s = raw.strip()
+                if s.startswith("/*"):
+                    if "*/" not in s:
+                        in_block = True
+                    continue
+                if in_block:
+                    if "*/" in s:
+                        in_block = False
+                    continue
+                if (
+                    not s
+                    or s.startswith("#")
+                    or s.startswith("//")
+                    or s.startswith("typedef")
+                    or s.startswith("extern")
+                    or s.startswith("}")
+                ):
+                    continue
+                m = PUBLIC_FUNC_DECL_RE.match(s)
+                if not m:
+                    continue
+                j = idx - 1
+                while j >= 0 and not lines[j].strip():
+                    j -= 1
+                has_brief = False
+                if j >= 0 and lines[j].strip().endswith("*/"):
+                    k = j
+                    found_dox_start = False
+                    while k >= 0:
+                        if "@brief" in lines[k]:
+                            has_brief = True
+                        if "/*" in lines[k]:
+                            found_dox_start = "/**" in lines[k]
+                            break
+                        k -= 1
+                    has_brief = has_brief and found_dox_start
+                if not has_brief:
+                    errors.append(
+                        f"[DOXYGEN] {path.relative_to(ROOT)}:{idx + 1}: "
+                        f"public API '{m.group(1)}' missing /** @brief ... */ comment"
+                    )
+
+
+def check_cppcheck(errors: list[str], module=None) -> None:
     cppcheck_bin = shutil.which("cppcheck")
     if not cppcheck_bin:
-        print("[WARN] cppcheck not found in PATH; skipping static analysis")
+        errors.append("[CPPCHECK] cppcheck not found in PATH")
         return
 
     cmd = [
@@ -388,16 +458,22 @@ def check_cppcheck(errors: list[str]) -> None:
         "-Ifirmware/foc",
         "-Ifirmware/servo",
         "-Ifirmware/bsp",
-        "firmware/foc",
-        "firmware/servo",
-        "firmware/bsp/bsp_can_tx.c",
     ]
-    comm_dir = ROOT / "firmware" / "comm"
-    if comm_dir.is_dir():
-        cmd.extend(["-Ifirmware/comm", "firmware/comm"])
-    can_proto_dir = ROOT / "common" / "can_proto"
-    if can_proto_dir.is_dir():
-        cmd.extend(["-Icommon/can_proto", "common/can_proto"])
+    targets = {
+        "foc": ["firmware/foc"],
+        "servo": ["firmware/servo"],
+        "can": ["firmware/bsp/bsp_can_tx.c", "common/can_proto"],
+    }
+    for subdir in ("firmware/comm", "common/can_proto"):
+        if (ROOT / subdir).is_dir():
+            cmd.append("-I" + subdir)
+    if module:
+        cmd.extend(targets[module])
+    else:
+        cmd.extend(["firmware/foc", "firmware/servo", "firmware/bsp/bsp_can_tx.c"])
+        for subdir in ("firmware/comm", "common/can_proto"):
+            if (ROOT / subdir).is_dir():
+                cmd.append(subdir)
 
     res = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, check=False)
     if res.returncode != 0:
@@ -406,13 +482,18 @@ def check_cppcheck(errors: list[str]) -> None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--module", choices=("foc", "servo", "can"))
+    module = parser.parse_args().module
     errors: list[str] = []
-    check_layer_dependencies(errors)
-    check_fault_hard_disable(errors)
-    check_forbidden_tech_and_cubemx_markers(errors)
-    check_isr_and_float_discipline(errors)
-    check_git_hygiene_and_leaks(errors)
-    check_cppcheck(errors)
+    check_layer_dependencies(errors, module)
+    if not module:
+        check_fault_hard_disable(errors)
+        check_forbidden_tech_and_cubemx_markers(errors)
+        check_git_hygiene_and_leaks(errors)
+    check_isr_and_float_discipline(errors, module)
+    check_public_header_doxygen(errors, module)
+    check_cppcheck(errors, module)
 
     if errors:
         for err in errors:
@@ -420,7 +501,10 @@ def main() -> int:
         print(f"[CHECK_REPO] FAILED ({len(errors)} issue(s))", file=sys.stderr)
         return 1
 
-    print("[CHECK_REPO] PASSED (layers, fault hard-disable, policy, CubeMX markers, hygiene, cppcheck)")
+    if module:
+        print(f"[PARTIAL] {module}: module checks only, not repository acceptance")
+    else:
+        print("[CHECK_REPO] PASSED (layers, fault hard-disable, policy, CubeMX markers, doxygen, hygiene, cppcheck)")
     return 0
 
 

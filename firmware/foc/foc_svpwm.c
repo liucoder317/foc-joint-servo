@@ -5,6 +5,7 @@
 #define FOC_INV_SQRT3 (0.577350269f)  /* 1 / sqrt(3)，线性调制圆半径系数 */
 #define FOC_VBUS_MIN_V (1.0f)         /* 母线电压下限保护，防除零 */
 
+/* 将单相占空比钳位到 [0.0, 1.0]，非有限输入回退到 0.5 零矢量 */
 static float clamp01(float x)
 {
     if (!isfinite(x))
@@ -91,6 +92,12 @@ float FOC_Svpwm_MaxVoltage(float vbus_v, float d_max)
     return vbus_v * FOC_INV_SQRT3 * ((2.0f * d_max) - 1.0f);
 }
 
+/**
+ * @brief  计算死区补偿用的带过零线性斜坡平滑符号函数，输出范围 [-1.0, +1.0]
+ * @param  current_a   单相实测电流，单位：A（非有限值返回 0）
+ * @param  inv_thresh  过零斜坡阈值的倒数，单位：1/A（<= 0 时退化为阶跃符号函数）
+ * @return 平滑符号系数，无量纲（范围 [-1.0, +1.0]）
+ */
 static float deadtime_smooth_sign(float current_a, float inv_thresh)
 {
     if (!isfinite(current_a))

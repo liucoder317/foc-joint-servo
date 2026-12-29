@@ -68,25 +68,47 @@ typedef struct
     uint32_t epoch;        /* 本次标定代际号（每次成功启动递增，防跨轮结果混淆） */
 } ServoZeroCalResult_t;
 
-/* 清零全部状态（上电调用） */
+/**
+ * @brief  清零电零位自动标定全部状态与代际计数（上电初始化调用）
+ */
 void Servo_ZeroCal_Init(void);
 
-/* 启动一次标定：先校验并撤销旧运行期零位，成功返回 true；撤销或前置失败则置 FAIL 并返回 false */
+/**
+ * @brief  启动一次双向逼近电零位标定并先撤销旧运行期零位（主循环 IDLE 态调用）
+ * @note   拒绝 0/负/非有限电压、开波态、故障态或硬件 Break 挂起；失败时置 ZCAL_ST_FAIL。
+ * @param  vd_v  标定静态矢量电压幅值，单位：V（须 > 0，超过 BOARD_STATIC_MAX_V 时截断至上限）
+ * @return true 表示成功撤销旧零位并进入 ZCAL_ST_START；false 表示前置门禁未通过
+ */
 bool Servo_ZeroCal_Start(float vd_v);
 
-/* 记录一次启动被拒（状态置 FAIL，错误码 START_GATE，不动其他输出） */
+/**
+ * @brief  记录一次启动门禁拒绝（保留当前代际号，置状态为 ZCAL_ST_FAIL 且错误码为 ZCAL_ERR_START_GATE）
+ */
 void Servo_ZeroCal_RejectStart(void);
 
-/* 请求中止：下一次 Step1ms 进入 FAIL 并输出封波 */
+/**
+ * @brief  请求中止当前进行中的标定，由下一次 1 ms 步进转入 ZCAL_ST_FAIL 并输出封波
+ */
 void Servo_ZeroCal_Abort(void);
 
-/* 是否处于 START..SAMPLE 运行阶段 */
+/**
+ * @brief  查询电零位标定状态机是否处于 START..SAMPLE 活跃运行阶段
+ * @return true 表示正在执行标定；false 表示处于 IDLE / DONE / FAIL
+ */
 bool Servo_ZeroCal_IsActive(void);
 
-/* 主循环 1 ms 步进（非阻塞，零 HAL） */
+/**
+ * @brief  推进电零位标定状态机 1 ms（主循环非阻塞调用，零 HAL）
+ * @note   中止或故障优先，当拍立即清零 out 输出封波；非活跃态同样输出全零封波指令。
+ * @param  in   当前运行态（STATIC_VEC 开波中）与故障标志输入快照
+ * @param  out  输出本拍期望开波标志、STATIC_VEC 电压(V)与电角度(rad)结构体指针
+ */
 void Servo_ZeroCal_Step1ms(const ServoZeroCalIn_t *in, ServoZeroCalOut_t *out);
 
-/* 读取结果与过程量 */
+/**
+ * @brief  拷贝当前电零位标定状态、错误码与全部过程/结果量快照
+ * @param  out  输出标定结果结构体指针（NULL 时直接忽略）
+ */
 void Servo_ZeroCal_GetResult(ServoZeroCalResult_t *out);
 
 /**

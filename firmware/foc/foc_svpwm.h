@@ -11,11 +11,10 @@ typedef struct
 } FocDuty_t;
 
 /**
- * Min-Max 中点平移，SVPWM (与七段式 6 扇区完全等价)
- *
- * @brief 计算三相 SVPWM 占空比
- * @param v_ab 两相静止坐标系 (alpha-beta) 电压，单位 V
- * @param vbus_v 母线电压，单位 V，异常或非有限值时返回 0.5 零矢量
+ * @brief  按 Min-Max 中点平移法计算三相 SVPWM 占空比（与七段式 6 扇区完全等价，20 kHz 快环调用）
+ * @param  v_ab    两相静止坐标系 (alpha-beta) 目标电压，单位：V
+ * @param  vbus_v  母线电压，单位：V（< 1 V 或非有限值时返回 0.5 零矢量）
+ * @return 三相归一化占空比（范围 [0.0, 1.0]；输入异常时返回 {0.5, 0.5, 0.5}）
  */
 FocDuty_t FOC_Svpwm(FocAlphaBeta_t v_ab, float vbus_v);
 

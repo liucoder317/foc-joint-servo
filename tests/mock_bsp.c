@@ -95,13 +95,27 @@ BspCan_Events_t BSP_Can_TakeEvents(void)
 {
     const BspCan_Events_t events = g_mock_bsp.can_events;
     g_mock_bsp.can_events = (BspCan_Events_t){0};
+    if (g_mock_bsp.can_take_hook != NULL)
+    {
+        void (*hook)(void) = g_mock_bsp.can_take_hook;
+        g_mock_bsp.can_take_hook = NULL;
+        hook();
+    }
     return events;
+}
+
+bool BSP_Can_RxLossPendingLocked(void)
+{
+    return g_mock_bsp.can_events.rf0l || g_mock_bsp.can_rf0l_pending;
 }
 
 bool BSP_Can_HasPendingSafety(void)
 {
+    if (g_mock_bsp.can_pending_hook != NULL) g_mock_bsp.can_pending_hook();
     const BspCan_Events_t *events = &g_mock_bsp.can_events;
-    return events->rf0l || events->estop.pending || events->safe_disable.pending || events->bus_off ||
+    return !g_mock_bsp.can_init_ok || (g_mock_bsp.can_init_count == 0U) ||
+           g_mock_bsp.can_rx_fifo_pending || g_mock_bsp.can_rx_irq_pending || g_mock_bsp.can_rf0l_pending ||
+           events->rf0l || events->estop.pending || events->safe_disable.pending || events->bus_off ||
            g_mock_bsp.can_bus_off || g_mock_bsp.can_estop_active;
 }
 
@@ -389,6 +403,13 @@ void BSP_Power_ExitCritical(uint32_t saved_basepri)
         s_basepri_depth--;
     }
     g_mock_bsp.critical_exit_cnt++;
+    if ((s_basepri_depth == 0U) && (g_mock_bsp.primask_depth == 0U) &&
+        (g_mock_bsp.exit_critical_hook != NULL))
+    {
+        void (*hook)(void) = g_mock_bsp.exit_critical_hook;
+        g_mock_bsp.exit_critical_hook = NULL;
+        hook();
+    }
 }
 
 uint32_t BSP_Power_EnterFaultCritical(void)
@@ -418,6 +439,10 @@ void BSP_Power_ExitFaultCritical(uint32_t saved_primask)
         g_mock_bsp.primask_depth--;
     }
     g_mock_bsp.fault_critical_exit_cnt++;
+    if ((g_mock_bsp.primask_depth == 0U) && (g_mock_bsp.fault_unlock_hook != NULL))
+    {
+        g_mock_bsp.fault_unlock_hook();
+    }
     if (g_mock_bsp.inject_hw_break_pending_on_exit_fault_critical)
     {
         /* 模拟硬件 BIF/COMP 已置位但 Break ISR 尚未执行（软件故障位仍为 0） */
@@ -466,6 +491,10 @@ bool BSP_Power_ReadTimingFromTrigger(uint32_t *out_ticks)
 void BSP_Power_MemoryBarrier(void)
 {
     g_mock_bsp.barrier_cnt++;
+    if (g_mock_bsp.barrier_hook != NULL && g_mock_bsp.primask_depth == 0U)
+    {
+        g_mock_bsp.barrier_hook();
+    }
 }
 
 uint32_t BSP_Power_GetStackSizeBytes(void)
@@ -481,6 +510,12 @@ uint32_t BSP_Power_GetStackUsedPeakBytes(void)
 bool BSP_Uart_WriteBlocking(const uint8_t *data, uint32_t len, uint32_t timeout_ms)
 {
     (void)timeout_ms;
+    if (g_mock_bsp.uart_write_hook != NULL)
+    {
+        void (*hook)(void) = g_mock_bsp.uart_write_hook;
+        g_mock_bsp.uart_write_hook = NULL;
+        hook();
+    }
     if (!g_mock_bsp.uart_ok)
     {
         return false;

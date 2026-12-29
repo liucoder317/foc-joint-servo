@@ -49,10 +49,26 @@ typedef struct
     FocFraPoint_t results[FOC_FRA_MAX_POINTS];   /* 全部频点相关积分结果 */
 } FocFra_t;
 
-/* 清零并复位扫频器到 IDLE */
+/**
+ * @brief  清零扫频器全部内部状态并复位至 FOC_FRA_IDLE（上电初始化或重建会话时调用）
+ * @param  fra  扫频器状态结构体指针（NULL 时直接忽略）
+ */
 void FOC_Fra_Init(FocFra_t *fra);
 
-/* 主循环调用：校验参数、预计算全部频点旋转步进与整周期拍数并启动扫频（快环零三角函数调用） */
+/**
+ * @brief  校验扫频参数、预计算全频点旋转步进与整周期拍数并启动扫频（主循环调用）
+ * @note   全部 sinf/cosf 均在主循环预计算，避免 20 kHz 快环执行三角函数；
+ *         任一参数越界（如频点超过 0.45*fs 或整周期拍数超过 2^24）时返回 false 且不破坏原状态。
+ * @param  fra         扫频器状态结构体指针
+ * @param  fs_hz       控制环采样频率，单位：Hz（须 >= 1000 Hz）
+ * @param  bias_a      直流偏置电流，单位：A（单极性偏置以避开死区过零非线性）
+ * @param  amp_a       正弦小信号激励幅值，单位：A（须 > 0）
+ * @param  freqs_hz    扫频频点数组指针，单位：Hz（每项须满足 0 < f <= 0.45 * fs_hz）
+ * @param  num_points  有效频点个数（范围 1..FOC_FRA_MAX_POINTS）
+ * @param  settle_s    每频点稳态预热目标时长，单位：s（须 >= 0，0 表示跳过预热）
+ * @param  meas_s      每频点整周期相关积分目标时长，单位：s（须 > 0）
+ * @return true 表示预计算完成并进入 FOC_FRA_RUNNING；false 表示入参非法
+ */
 bool FOC_Fra_Start(FocFra_t *fra,
                    float fs_hz,
                    float bias_a,
@@ -62,10 +78,20 @@ bool FOC_Fra_Start(FocFra_t *fra,
                    float settle_s,
                    float meas_s);
 
-/* 快环每拍调用（仅乘加，零 sinf/cosf/除法）：接收本拍实测电流，输出本拍正弦激励电流 */
+/**
+ * @brief  执行一拍正交锁相扫频递推并输出激励电流（20 kHz 快环每拍调用）
+ * @note   仅含乘加运算（零 sinf/cosf/除法）；全频点测完后状态自动切至 FOC_FRA_DONE。
+ * @param  fra        扫频器状态结构体指针
+ * @param  meas_a     本拍实测电流反馈，单位：A（非有限值按 0 处理）
+ * @param  out_ref_a  输出本拍正弦激励目标电流指针，单位：A（可传 NULL；非运行态清零）
+ * @return true 表示本拍处于运行态并输出有效激励；false 表示指针非法或未在 RUNNING 态
+ */
 bool FOC_Fra_Step(FocFra_t *fra, float meas_a, float *out_ref_a);
 
-/* 立即中止扫频并回到 IDLE（保留清零安全状态） */
+/**
+ * @brief  立即中止当前扫频并复位运行期振荡器与累加器至 FOC_FRA_IDLE
+ * @param  fra  扫频器状态结构体指针（NULL 时直接忽略）
+ */
 void FOC_Fra_Abort(FocFra_t *fra);
 
 #endif /* FOC_FRA_H */

@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>foc-joint-servo · 单关节伺服台架三维评审</title>
+<style>
+:root{
+  --ink:#111827;--ink-2:#334155;--gray:#64748b;--brand:#0f766e;--brand-hi:#0d655e;
+  --light:#e6f6f4;--brand-border:#99e0d8;--line:#e5e7eb;--line-strong:#cbd5e1;
+  --fill:#f8fafc;--amber:#c45114;
+  color:var(--ink);
+  font:13.5px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;
+  -webkit-font-smoothing:antialiased;
+  font-variant-numeric:tabular-nums;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:#f5f7fa;overflow:hidden}
+body{display:flex;flex-direction:column}
+p,h1,h2,h3,dl,dd{margin:0}
+button,input{font:inherit;color:inherit;accent-color:var(--brand)}
+button{
+  display:inline-flex;justify-content:center;align-items:center;gap:5px;
+  background:transparent;border:1px solid transparent;border-radius:7px;cursor:pointer;
+  transition:background .14s,color .14s,border-color .14s;white-space:nowrap;
+  padding:5px 10px;font-size:12.5px;font-weight:600;
+}
+button:hover:not(:disabled){color:var(--brand);background:var(--light)}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+button:disabled{opacity:.4;cursor:not-allowed}
+[hidden]{display:none!important}
+svg{vertical-align:middle;flex-shrink:0}
+
+/* Topbar */
+header{
+  flex:0 0 auto;height:52px;padding:0 18px;background:#fff;
+  border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;z-index:20;
+}
+#brand{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:750;letter-spacing:-.2px;min-width:0}
+#brand>svg{width:20px;height:20px;color:var(--brand)}
+#product{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#version{
+  white-space:nowrap;color:var(--brand);background:var(--light);border:1px solid var(--brand-border);
+  border-radius:999px;padding:2px 8px;font-size:11px;font-weight:650;
+}
+#topChapters{display:flex;align-items:stretch;gap:2px;height:100%;overflow-x:auto;scrollbar-width:none}
+#topChapters::-webkit-scrollbar{display:none}
+#topChapters button{
+  height:100%;border-radius:0;padding:0 13px;font-size:13px;font-weight:600;color:var(--gray);
+  border-bottom:2px solid transparent;border-top:2px solid transparent;
+}
+#topChapters button:hover{color:var(--ink);background:transparent}
+#topChapters button.on{color:var(--brand);border-bottom-color:var(--brand);background:transparent}
+.hdr-right{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.back-home{
+  font-size:12px;font-weight:600;color:var(--ink-2);text-decoration:none;
+  padding:5px 10px;border:1px solid var(--line);border-radius:6px;background:#fff;
+}
+.back-home:hover{border-color:var(--brand);color:var(--brand);background:var(--light)}
+#save{background:var(--brand);color:#fff;border-radius:6px;padding:6px 13px;font-size:12.5px}
+#save:hover:not(:disabled){background:var(--brand-hi);color:#fff}
+
+/* Main Layout */
+main{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 374px}
+#stage{
+  position:relative;min-width:0;min-height:0;overflow:hidden;isolation:isolate;
+  background:radial-gradient(ellipse at 50% 42%,#ffffff 0%,#f6f8fb 58%,#eaf0f5 100%);
+}
+#viewport{position:absolute;inset:0;cursor:grab;touch-action:none;outline:none}
+#viewport:active{cursor:grabbing}
+#viewport.hover-part{cursor:pointer}
+#canvas,#marks,#still{position:absolute;inset:0;width:100%;height:100%;display:block}
+#still{object-fit:contain}
+#marks{pointer-events:none}
+
+/* Floating Stage Controls */
+.tool{
+  position:absolute;left:14px;right:14px;top:12px;z-index:10;
+  display:flex;align-items:center;justify-content:space-between;gap:8px;pointer-events:none;flex-wrap:wrap;
+}
+.tool>*{pointer-events:auto}
+.tool.bottom{top:auto;bottom:12px}
+.pill{
+  display:inline-flex;align-items:center;gap:2px;flex-wrap:wrap;
+  border:1px solid var(--line);border-radius:8px;padding:3px;
+  background:rgba(255,255,255,.94);backdrop-filter:blur(10px);
+  box-shadow:0 2px 8px rgba(15,23,42,.06);
+}
+.pill button{border-radius:5px;padding:4px 9px;font-size:12px;color:var(--ink-2)}
+.pill button.on,.pill button.on:hover{background:#111827;color:#fff}
+.pill-sep{width:1px;height:14px;background:var(--line);margin:0 2px}
+#tip{font-size:11.5px;color:var(--gray);pointer-events:none}
+#hoverTip{
+  position:absolute;right:14px;bottom:52px;z-index:12;pointer-events:none;
+  background:#111827eb;color:#fff;border-radius:6px;padding:4px 10px;font-size:11.5px;font-weight:500;
+  box-shadow:0 4px 14px rgba(15,23,42,.15);max-width:300px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+#fallback{
+  position:absolute;top:58px;left:5%;right:5%;z-index:20;text-align:center;
+  color:#8a4308;padding:12px;background:#fff7ed;border:1px solid #fed7aa;border-radius:10px;
+}
+
+/* Bottom Interactive Dock (Angle + Continuous Explode Slider) */
+#dockWrap{
+  position:absolute;left:50%;transform:translateX(-50%);bottom:54px;z-index:11;
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;
+  max-width:calc(100% - 28px);
+}
+.dock-card{
+  display:inline-flex;align-items:center;gap:8px;
+  background:rgba(255,255,255,.95);backdrop-filter:blur(10px);
+  border:1px solid var(--line);border-radius:10px;padding:6px 11px;
+  box-shadow:0 4px 16px rgba(15,23,42,.08);
+}
+.dock-label{font-size:11.5px;font-weight:700;color:var(--ink-2);white-space:nowrap}
+.dock-card input[type=range]{width:132px;margin:0;cursor:pointer}
+.dock-val{font-size:12px;font-weight:700;color:var(--brand);min-width:38px;text-align:right}
+#elecOut{font-size:11.5px;color:var(--gray);white-space:nowrap}
+#motion,#explodeAnim{
+  width:28px;height:28px;padding:0;border-radius:999px;background:var(--brand);color:#fff;font-size:12px;flex-shrink:0;
+}
+#motion:hover,#explodeAnim:hover{background:var(--brand-hi);color:#fff}
+#motion[aria-pressed=true],#explodeAnim[aria-pressed=true]{background:#111827}
+.quick-deg{display:inline-flex;gap:3px}
+.quick-deg button{padding:3px 7px;font-size:11px;border:1px solid var(--line);border-radius:5px;color:var(--ink-2);background:#fff}
+.quick-deg button:hover{border-color:var(--brand);color:var(--brand);background:var(--light)}
+
+/* Right Inspector */
+aside{
+  display:flex;flex-direction:column;min-height:0;overflow:hidden;
+  background:#fff;border-left:1px solid var(--line);
+}
+#asideTabs{flex:0 0 auto;display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid var(--line)}
+#asideTabs button{
+  border-radius:0;padding:10px;font-size:12.5px;font-weight:600;color:var(--gray);
+  border-bottom:2px solid transparent;
+}
+#asideTabs button.on{color:var(--brand);border-bottom-color:var(--brand);background:#fff}
+#asideBody{flex:1 1 auto;overflow-y:auto;padding:14px 16px 24px;scrollbar-width:thin}
+#caption{display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--brand);font-weight:600}
+h2{font-size:18px;font-weight:750;letter-spacing:-.2px;margin:5px 0 7px;color:var(--ink)}
+#intro{font-size:12.5px;line-height:1.62;color:var(--ink-2)}
+#engHighlight{
+  margin:10px 0;padding:9px 11px;border-radius:8px;background:var(--light);
+  border:1px solid var(--brand-border);color:#0f4c46;font-size:12px;font-weight:650;line-height:1.5;
+}
+#options{display:flex;gap:4px;background:#f1f5f9;padding:3px;border-radius:8px;margin:10px 0 12px}
+#options button{flex:1;padding:5px 8px;border-radius:6px;font-size:11.5px;color:#475569;font-weight:600}
+#options .on{background:#fff;color:var(--brand);box-shadow:0 1px 3px rgba(15,23,42,.08)}
+dl{background:var(--fill);border:1px solid var(--line);border-radius:8px;padding:2px 11px;font-size:12px;margin:10px 0}
+dl div{display:flex;justify-content:space-between;gap:10px;padding:7px 0}
+dl div+div{border-top:1px solid var(--line)}
+dt{color:var(--gray)}
+dd{color:var(--ink);font-weight:600;text-align:right}
+#note{
+  margin-top:12px;border:1px solid var(--line);border-left:3px solid var(--brand);
+  padding:8px 10px;background:var(--fill);border-radius:6px;
+}
+#note h3{font-size:11.5px;color:var(--brand);margin-bottom:3px}
+#pending{font-size:11.5px;color:#475569;line-height:1.55}
+
+/* Part Inventory & Isolation Controls */
+.part-toolbar{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px}
+.part-toolbar span{font-size:12px;font-weight:650;color:var(--ink-2)}
+.part-toolbar button{border:1px solid var(--line);padding:3px 8px;font-size:11.5px;color:var(--ink-2)}
+#pickCard{
+  padding:10px 11px;margin-bottom:10px;border:1px solid var(--brand-border);border-left:3px solid var(--brand);
+  background:var(--light);border-radius:8px;
+}
+#pickCard h3{font-size:13px;color:var(--ink);margin-bottom:4px;display:flex;justify-content:space-between;align-items:center}
+#pickCard p{font-size:12px;color:var(--ink-2);line-height:1.55;margin-bottom:8px}
+.pick-ops{display:flex;gap:5px;flex-wrap:wrap}
+.pick-ops button{border:1px solid var(--line-strong);background:#fff;padding:3px 9px;font-size:11.5px;color:var(--ink-2)}
+.pick-ops button.on{background:var(--brand);border-color:var(--brand);color:#fff}
+#parts{display:flex;flex-direction:column;gap:3px}
+.part-row{
+  display:flex;align-items:center;gap:4px;border:1px solid transparent;border-radius:7px;padding:2px;
+}
+.part-row.on{background:var(--light);border-color:var(--brand-border)}
+.part-row.muted .part-main{opacity:.45}
+.part-main{
+  flex:1;min-width:0;justify-content:flex-start;padding:5px 7px;font-size:12.5px;
+  color:var(--ink);font-weight:550;text-align:left;overflow:hidden;text-overflow:ellipsis;
+}
+.part-num{font-size:11px;color:var(--gray);font-family:ui-monospace,Consolas,monospace;margin-right:4px}
+.part-vis{width:26px;height:26px;padding:0;font-size:12px;color:var(--gray);border-radius:5px;flex-shrink:0}
+.part-vis:hover{background:#e2e8f0;color:var(--ink)}
+
+#chapterPager{
+  flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;
+  padding:9px 14px;border-top:1px solid var(--line);background:#fff;
+}
+#chapterPager button{border:1px solid var(--line);border-radius:6px;padding:5px 10px;font-size:12px;color:var(--ink-2)}
+#chapterPager span{font-size:11.5px;color:var(--gray)}
+
+dialog{border:0;border-radius:16px;max-width:min(86vw,960px);padding:16px;box-shadow:0 16px 48px rgba(15,23,42,.22)}
+dialog::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(5px)}
+#picture{display:block;width:100%;max-height:66vh;object-fit:contain;border-radius:10px;margin:10px auto}
+
+@media(max-width:960px){
+  html,body{height:auto;overflow-x:hidden;overflow-y:auto}
+  header{height:auto;flex-wrap:wrap;padding:8px 12px}
+  #topChapters{order:3;width:100%;height:38px;border-top:1px solid var(--line)}
+  main{display:block;height:auto}
+  #stage{height:clamp(400px,56dvh,580px)}
+  aside{height:auto;border-left:0;border-top:1px solid var(--line)}
+  .back-home,#tip{display:none}
+}
+@media(max-width:560px){
+  #version,.quick-deg,#elecOut{display:none}
+  .dock-card input[type=range]{width:92px}
+  #save span{display:none}
+}
+</style>
+</head>
+<body>
+<header>
+  <div id="brand">
+    <svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" fill="none" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10"/></svg>
+    <span id="product">foc-joint-servo · 单关节伺服台架</span>
+    <span id="version">v1.0 实测基线</span>
+  </div>
+  <nav id="topChapters" aria-label="评审章节"></nav>
+  <div class="hdr-right">
+    <a class="back-home" id="backHome" href="../index.html" hidden>← 作品集主页</a>
+    <button type="button" id="save">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3m-4 4 4-4 4 4M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/></svg>
+      <span>导出视图</span>
+    </button>
+  </div>
+</header>
+
+<main>
+  <div id="stage">
+    <div id="viewport" tabindex="0" aria-label="三维装配画布。单击选中零件，拖动旋转，右键平移，滚轮缩放，0 键复位。">
+      <canvas id="canvas"></canvas>
+      <svg id="marks" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"></svg>
+      <img id="still" alt="预设参考图" hidden>
+    </div>
+
+    <div class="tool">
+      <div id="pose" class="pill"></div>
+      <div id="mode" class="pill"></div>
+    </div>
+
+    <div id="dockWrap">
+      <div class="dock-card" id="explodeDock" hidden>
+        <button type="button" id="explodeAnim" title="展开或合拢分解">⇄</button>
+        <span class="dock-label">分解</span>
+        <input type="range" id="explodeSlider" min="0" max="100" step="1" value="100" aria-label="连续分解比例">
+        <output class="dock-val" id="explodeOut">100%</output>
+      </div>
+      <div class="dock-card" id="angleDock" hidden>
+        <button type="button" id="motion" title="播放或暂停旋转">▶</button>
+        <span class="dock-label" id="controlTitle">机械角</span>
+        <input type="range" id="slider" min="0" max="360" step="1" value="0" aria-label="输出轴机械角">
+        <output class="dock-val" id="readout">0°</output>
+        <span id="elecOut">θ_e 0°</span>
+        <div class="quick-deg" id="quickDeg"></div>
+      </div>
+    </div>
+
+    <div class="tool bottom">
+      <div id="toggles" class="pill"></div>
+      <span id="tip">拖动旋转 · 滚轮缩放 · 右键平移 · 单击选件</span>
+      <div id="zoom" class="pill"></div>
+    </div>
+
+    <div id="hoverTip" hidden></div>
+    <div id="fallback" role="status" hidden></div>
+  </div>
+
+  <aside>
+    <div id="asideTabs">
+      <button type="button" id="tabSpecs" class="on">原理与实测</button>
+      <button type="button" id="tabParts">零件清单</button>
+    </div>
+    <div id="asideBody">
+      <div id="paneSpecs">
+        <div id="caption"><span id="position"></span><span id="units"></span></div>
+        <h2 id="headline"></h2>
+        <p id="intro"></p>
+        <div id="engHighlight"></div>
+        <div id="options" aria-label="装机配置"></div>
+        <dl id="facts"></dl>
+        <div id="note"><h3>边界与说明</h3><p id="pending"></p></div>
+      </div>
+      <div id="paneParts" hidden>
+        <div class="part-toolbar">
+          <span id="partStatus">全部零件可见</span>
+          <button type="button" id="restoreParts">还原显示</button>
+        </div>
+        <div id="pickCard" hidden></div>
+        <div id="parts"></div>
+      </div>
+    </div>
+    <div id="chapterPager">
+      <button type="button" id="prevChap">← 上一节</button>
+      <span id="pageInd">01 / 05</span>
+      <button type="button" id="nextChap">下一节 →</button>
+    </div>
+  </aside>
+</main>
+
+<dialog id="reference">
+  <div style="display:flex;justify-content:space-between;align-items:center">
+    <h3 style="font-size:14px">参考图 · 固定视角</h3>
+    <button type="button" id="closeRef" style="border:1px solid var(--line)">关闭</button>
+  </div>
+  <img id="picture" alt="预设参考图">
+  <p id="legend" style="font-size:12px;color:var(--gray)"></p>
+</dialog>
+
+<script>/*__INLINE__*/</script>
+</body>
+</html>

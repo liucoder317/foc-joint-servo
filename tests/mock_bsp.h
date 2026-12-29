@@ -20,6 +20,7 @@ typedef struct
     bool timing_valid;
     uint32_t timing_ticks;
     bool uart_ok;
+    void (*uart_write_hook)(void); /* 阻塞发送中、返回成功或失败前的一次性注入 */
 
     uint16_t adc_raw[3];
     uint16_t vbus_raw;
@@ -51,11 +52,14 @@ typedef struct
     bool request_moe_under_primask;
     bool moe_ever_enabled;
     bool inject_break_on_enter_critical;
+    void (*exit_critical_hook)(void); /* 最外层 BASEPRI 解锁后的一次性抢占 */
     bool inject_break_on_wait_moe_ready;
     uint32_t inject_fault_before_primask; /* 进入复位原子区前再次锁存的故障位 */
     bool break_checked_under_primask;     /* 是否在全关中断时复核硬件挂起 */
     bool inject_break_before_fault_critical;
     bool inject_break_on_exit_fault_critical;
+    void (*fault_unlock_hook)(void);
+    void (*barrier_hook)(void);
     bool inject_hw_break_pending_on_exit_fault_critical;
     bool hw_break_pending;
     bool inject_break_on_next_spi_read;
@@ -83,7 +87,10 @@ typedef struct
     uint32_t enc_spi_timestamps[32];
     uint32_t enc_spi_ts_cnt;
 
-    bool can_init_ok;              /* 模拟控制器启动结果 */
+    bool can_init_ok;
+    bool can_rx_fifo_pending; /* 尚未由中断分类的硬件 FIFO */
+    bool can_rx_irq_pending;
+    bool can_rf0l_pending;          /* 硬件 RF0L 已置位，尚未由 CAN ISR 搬运 */
     uint32_t can_init_count;       /* 控制器启动次数 */
     BspCan_Frame_t can_rx[BSP_CAN_RX_CAPACITY]; /* 普通帧环形队列 */
     uint32_t can_order;             /* 最近分配的接收顺序戳 */
@@ -99,6 +106,8 @@ typedef struct
     BspCan_Frame_t can_emcy;        /* 最近成功发送的故障 */
     uint32_t can_feedback_count;    /* 已发反馈帧数 */
     uint32_t can_emcy_count;        /* 已发故障帧数 */
+    void (*can_pending_hook)(void); /* 查询待处理事件时模拟调试写入 */
+    void (*can_take_hook)(void);    /* 安全事件取走后、调用者处理前模拟 ADC 抢占 */
     void (*can_pop_hook)(void);     /* 出队后模拟安全事件抢占 */
 
     char uart_buf[MOCK_UART_BUF_SIZE];

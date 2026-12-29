@@ -5,7 +5,9 @@
 /* 1 kHz 慢环速度 PI 与斜坡留置 Flash 并禁止 LTO 内联回 CCMRAM 中的 20 kHz ISR（防挤占 10 KB CCMRAM） */
 #if defined(__ARMCC_VERSION)
 #define FOC_SPEED_SLOW_FUNC __attribute__((noinline, section(".text.foc_slow")))
+#define SPEED_INLINE __attribute__((always_inline)) inline
 #else
+#define SPEED_INLINE inline
 #define FOC_SPEED_SLOW_FUNC
 #endif
 #include <string.h>
@@ -47,10 +49,10 @@ void FOC_SpeedPi_Reset(FocSpeedPi_t *pi)
 }
 
 FOC_SPEED_SLOW_FUNC FocSpeedPiOut_t FOC_SpeedPi_Step(FocSpeedPi_t *pi,
-                                 float speed_reference,
-                                 float speed_measured,
-                                 float dt_s,
-                                 float iq_limit)
+                                                     float speed_reference,
+                                                     float speed_measured,
+                                                     float dt_s,
+                                                     float iq_limit)
 {
     FocSpeedPiOut_t out = {0.0f, 0.0f, false, false};
 
@@ -101,9 +103,9 @@ FOC_SPEED_SLOW_FUNC FocSpeedPiOut_t FOC_SpeedPi_Step(FocSpeedPi_t *pi,
 }
 
 FOC_SPEED_SLOW_FUNC bool FOC_SpeedRamp_Step(float *current_ref_rad_s,
-                        float target_ref_rad_s,
-                        float max_accel_rad_s2,
-                        float dt_s)
+                                            float target_ref_rad_s,
+                                            float max_accel_rad_s2,
+                                            float dt_s)
 {
     /* 1. 入口守门：任何指针或参数非法均直接拒收，绝不改动 *current_ref_rad_s */
     if ((current_ref_rad_s == NULL) ||
@@ -218,6 +220,125 @@ FOC_SPEED_SLOW_FUNC FocSpeedPiOut_t FOC_SpeedPi_StepAsym(FocSpeedPi_t *pi,
     out.iq_effective = iq_effective;
     out.valid = true;
     return out;
+}
+
+/* 共享输入校验、积分投影和冻结判据。普通速度环维持原乘法顺序。 */
+static SPEED_INLINE FocSpeedPiOut_t speed_pi_step(FocSpeedPi_t *pi,
+    float speed_reference, float speed_measured, float dt_s, float iq_min, float iq_max,
+    float iq_ff, bool quick_stop, bool displacement, float error_rad)
+{
+    FocSpeedPiOut_t out = {0.0f, 0.0f, false, false};
+    if (!speed_pi_state_is_finite(pi) || (pi->kp < 0.0f) || (pi->ki < 0.0f) ||
+        !isfinite(speed_reference) || !isfinite(speed_measured) || !isfinite(dt_s) ||
+        !isfinite(iq_min) || !isfinite(iq_max) || !isfinite(iq_ff) ||
+        (dt_s < 0.0f) || (iq_min > 0.0f) || (iq_max < 0.0f))
+    {
+        return out;
+    }
+
+    if ((iq_min == 0.0f) && (iq_max == 0.0f))
+    {
+        pi->integral = 0.0f;
+        out.valid = true;
+        return out;
+    }
+
+    const float err = speed_reference - speed_measured;
+    const float p_term = pi->kp * err;
+    if (!isfinite(err) || !isfinite(p_term))
+    {
+        return out;
+    }
+    if (quick_stop)
+    {
+        /* 快停保留受限的比例制动，禁止旧积分或前馈参与制动。 */
+        pi->integral = 0.0f;
+        out.iq_requested = p_term;
+        out.iq_effective = speed_pi_clamp(p_term, iq_min, iq_max);
+        out.saturated = out.iq_requested != out.iq_effective;
+        out.valid = true;
+        return out;
+    }
+
+    const float integral_base = speed_pi_clamp(pi->integral, iq_min, iq_max);
+    const float delta_i = displacement ? pi->ki * error_rad : pi->ki * err * dt_s;
+    const float integral_next = integral_base + delta_i;
+    const float iq_requested = p_term + integral_next + iq_ff;
+
+    if (!isfinite(delta_i) || !isfinite(integral_next) || !isfinite(iq_requested))
+    {
+        return out;
+    }
+
+    const float iq_effective = speed_pi_clamp(iq_requested, iq_min, iq_max);
+    out.saturated = iq_requested != iq_effective;
+
+    if (speed_pi_should_freeze(iq_requested - iq_effective, delta_i))
+    {
+        pi->integral = integral_base;
+    }
+    else
+    {
+        pi->integral = speed_pi_clamp(integral_next, iq_min, iq_max);
+    }
+    out.iq_requested = iq_requested;
+    out.iq_effective = iq_effective;
+    out.valid = true;
+
+    return out;
+}
+
+FOC_SPEED_SLOW_FUNC FocSpeedPiOut_t FOC_SpeedPi_StepAsymWithFf(FocSpeedPi_t *pi,
+    float speed_reference, float speed_measured, float dt_s,
+    float iq_min, float iq_max, float iq_ff, bool quick_stop)
+{
+    return speed_pi_step(pi, speed_reference, speed_measured, dt_s, iq_min, iq_max,
+                         iq_ff, quick_stop, false, 0.0f);
+}
+
+/* 同一创新量更新两项，先校验后提交；跨窗不把长窗平均速度当作 1 ms 样本。 */
+#if defined(__ARMCC_VERSION)
+__attribute__((always_inline))
+#endif
+bool FOC_SwingObserver_Step(FocSwingObserver_t *observer, float displacement_speed, bool regular)
+{
+    if (observer == NULL) return false;
+    if (regular)
+    {
+        const float nu = displacement_speed + observer->residual - observer->speed;
+        const float speed = observer->speed + 0.22f * nu;
+        if (isfinite(nu) && isfinite(speed))
+        {
+            observer->residual = 0.48f * nu; /* 1 - α，α = 0.52 */
+            observer->speed = speed;
+            return true;
+        }
+    }
+    *observer = (FocSwingObserver_t){0};
+    return !regular && isfinite(displacement_speed);
+}
+
+#if defined(__ARMCC_VERSION)
+__attribute__((always_inline))
+#endif
+float FOC_SwingGainScale(float planned)
+{
+    const float magnitude = fabsf(planned);
+    if (!isfinite(magnitude)) return NAN;
+    if (magnitude >= 0.5f) return 1.0f;
+    const float s = 2.0f * magnitude;
+    return 0.75f + 0.25f * s * s * (3.0f - 2.0f * s);
+}
+
+/* AC6 LTO 在 Flash 慢环调用点展开，折叠固定时基或增益。 */
+#if defined(__ARMCC_VERSION)
+__attribute__((always_inline))
+#endif
+FocSpeedPiOut_t FOC_SpeedPi_StepDisplacement(FocSpeedPi_t *pi, float reference, float measured,
+                                            float error_rad, float iq_min, float iq_max)
+{
+    if (!isfinite(error_rad)) return (FocSpeedPiOut_t){0};
+    return speed_pi_step(pi, reference, measured, 0.0f, iq_min, iq_max, 0.0f, false, true, error_rad);
 }
 
 bool FOC_RegenLimiter_Init(FocRegenLimiter_t *limiter,

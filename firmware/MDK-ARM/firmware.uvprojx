@@ -1627,6 +1627,16 @@
               <FileType>1</FileType>
               <FilePath>..\foc\foc_pos.c</FilePath>
             </File>
+            <File>
+              <FileName>foc_cal_scan.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\foc\foc_cal_scan.c</FilePath>
+            </File>
+            <File>
+              <FileName>foc_cogging.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\foc\foc_cogging.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

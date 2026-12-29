@@ -16,7 +16,11 @@
 #define SERVO_CAN_MRAD_PER_REV (6283.185307179586f) /* 每机械圈毫弧度数 */
 
 _Static_assert((SERVO_FAULT_CAN_RF0L & (SERVO_FAULT_HARD_MASK | SERVO_FAULT_RESETTABLE_MASK |
-                                       SERVO_FAULT_QUICK_STOP_TIMEOUT)) == 0U, "CAN fault bit collision");
+                                       SERVO_FAULT_QUICK_STOP_TIMEOUT | SERVO_FAULT_CAL_GUARD)) == 0U,
+               "CAN fault bit collision");
+_Static_assert((SERVO_FAULT_CAL_GUARD & (SERVO_FAULT_HARD_MASK | SERVO_FAULT_RESETTABLE_MASK |
+                                        SERVO_FAULT_QUICK_STOP_TIMEOUT | SERVO_FAULT_CAN_RF0L)) == 0U,
+               "Calibration fault bit collision");
 
 /* 仅主循环读写。运行状态和位置滚码以本机为准，通信层不再维护第二套运动状态。 */
 typedef struct
@@ -63,6 +67,7 @@ MotionCan_State_t Servo_Can_GetState(void)
     }
 }
 
+/* 将本机单个故障位映射为共享 CAN 协议故障码 */
 static MotionCan_FaultCode_t fault_code(uint32_t bit)
 {
     switch (bit)
@@ -84,17 +89,20 @@ static MotionCan_FaultCode_t fault_code(uint32_t bit)
     }
 }
 
+/* 推进普通帧接收顺序门限，作废当前接收队列中尚未消费的历史积压帧 */
 static void discard_backlog(void)
 {
     s_can.first_allowed_order = BSP_Can_GetRxOrder() + 1U;
     s_can.discard_older = true;
 }
 
+/* 提取非零位掩码中的最低置位比特（mask == 0 时返回 0） */
 static uint32_t lowest_bit(uint32_t mask)
 {
     return mask & (0U - mask);
 }
 
+/* 捕获本机新增故障位，更新活动故障显示、挂起 EMCY 上报并作废故障前积压队列 */
 static void observe_faults(void)
 {
     const uint32_t mask = Servo_Fault_GetMask();
@@ -117,9 +125,10 @@ static void observe_faults(void)
 
 void Servo_Can_PollSafety(void)
 {
-    const BspCan_Events_t events = BSP_Can_TakeEvents();
+    /* 先记住监视状态，避免事件取走后 ADC 抢占发布 FAULT 导致丢失归属。 */
     const bool monitored = g_servo.can_session_active || (g_servo.state == SERVO_STATE_RUNNING) ||
                            (g_servo.state == SERVO_STATE_QUICK_STOP);
+    const BspCan_Events_t events = BSP_Can_TakeEvents();
     if (events.estop.pending || (BSP_Can_IsEstopActive() && ((Servo_Fault_GetMask() & SERVO_FAULT_ESTOP) == 0U)))
     {
         s_can.estop_src = events.estop.src_node;
@@ -138,11 +147,16 @@ void Servo_Can_PollSafety(void)
     {
         if (monitored)
         {
-            Servo_App_LatchFault(SERVO_FAULT_CAN_RF0L);
+            /* 故障封波时可能已经同时锁存同一事件。 */
+            if ((Servo_Fault_GetMask() & SERVO_FAULT_CAN_RF0L) == 0U)
+            {
+                Servo_App_LatchFault(SERVO_FAULT_CAN_RF0L);
+            }
         }
         else if (g_servo.state == SERVO_STATE_IDLE)
         {
-            /* 未联机丢帧不锁存，但不能用同批积压的使能开波。 */
+            /* 未联机丢帧不锁存。事件出队后不可再见，须同步撤销本地使能与积压帧。 */
+            Servo_App_Disable();
             discard_backlog();
         }
     }
@@ -175,6 +189,11 @@ void Servo_Can_PollSafety(void)
     }
 }
 
+/**
+ * @brief  解码并执行主站控制字帧（切模式、位置使能、禁能、快停、故障复位）
+ * @note   先用共享状态机预检跃迁合法性，最终由 servo_app 本机保护与互斥门禁裁决。
+ * @param  frame  已出队的 CAN 控制帧只读指针
+ */
 static void handle_control(const BspCan_Frame_t *frame)
 {
     MotionCan_CtrlFrame_t cmd;
@@ -225,6 +244,7 @@ static void handle_control(const BspCan_Frame_t *frame)
     }
 }
 
+/* 有界消费 CAN 接收队列（控制字、位置目标与心跳帧），每帧前先核查安全事件 */
 static void poll_rx(void)
 {
     /* 每轮最多消费一队，持续入站也不能饿死本机慢环。 */
@@ -274,6 +294,10 @@ static void poll_rx(void)
     Servo_Can_PollSafety();
 }
 
+/**
+ * @brief  按根因优先顺序发送一条待上报 EMCY 紧急故障帧，发送成功才清除对应挂起位
+ * @param  first  本机首故障位掩码（若仍在 pending_emcy 中则优先上报）
+ */
 static void send_emcy(uint32_t first)
 {
     /* 先报告根因，叠加故障逐位发送，邮箱忙时保留至下轮。 */

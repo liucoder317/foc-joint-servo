@@ -131,6 +131,7 @@ void BSP_Power_DisableBreakIT(void)
     __HAL_TIM_DISABLE_IT(&htim1, TIM_IT_BREAK);
 }
 
+/* 将 [0.0, 1.0] 归一化占空比四舍五入折算为 TIM1 CCR 比较值 [0, BOARD_PWM_ARR] */
 static uint32_t duty_to_ccr(float duty)
 {
     if (!isfinite(duty) || (duty <= 0.0f))

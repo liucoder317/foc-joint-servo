@@ -189,6 +189,19 @@ static bool start_can(void)
     return BSP_Can_Init();
 }
 
+static void test_rx_loss_boundary(void)
+{
+    ASSERT_TRUE(start_can());
+    registers.IR = FDCAN_IR_RF0N | FDCAN_IR_BO;
+    ASSERT_TRUE(!BSP_Can_RxLossPendingLocked());
+    registers.IR |= FDCAN_IR_RF0L;
+    ASSERT_TRUE(BSP_Can_RxLossPendingLocked() && (registers.IR & FDCAN_IR_RF0L));
+    FDCAN1_IT0_IRQHandler();
+    registers.IR = 0U; /* 寄存器替身不模拟写一清零 */
+    ASSERT_TRUE(BSP_Can_RxLossPendingLocked());
+    ASSERT_TRUE(BSP_Can_TakeEvents().rf0l && !BSP_Can_RxLossPendingLocked());
+}
+
 static void test_scan_delay_blocks_other_id(void)
 {
     ASSERT_TRUE(start_can());
@@ -283,6 +296,7 @@ static void test_emergency_confirm_payload(void)
 int main(void)
 {
     RUN_TEST(test_scan_delay_blocks_other_id);
+    RUN_TEST(test_rx_loss_boundary);
     RUN_TEST(test_bus_off_cancels_or_resets);
     RUN_TEST(test_bus_off_retry_after_config_failure);
     RUN_TEST(test_emergency_confirm_payload);

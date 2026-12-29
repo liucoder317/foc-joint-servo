@@ -2,6 +2,7 @@
 #define SERVO_APP_H
 
 #include "servo_scope.h"
+#include "foc_cal_scan.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -22,8 +23,26 @@ typedef enum
     SERVO_MODE_CURR_LOCK,  /* M3.1-B：锁轴固定电角度（theta_e=0）电流闭环 */
     SERVO_MODE_CURR_ROT,   /* M4.2：有感低速旋转电流闭环（Id=0，手控小 Iq） */
     SERVO_MODE_SPEED,      /* 1 kHz 有感速度闭环 + 20 kHz 再生限流 */
-    SERVO_MODE_POSITION    /* 1 kHz 位置轨迹与比例外环 */
+    SERVO_MODE_POSITION,   /* 1 kHz 位置轨迹与比例外环 */
+    SERVO_MODE_CAL_SCAN    /* 本机专用，禁止通过总线进入 */
 } ServoDriveMode_t;
+
+typedef enum
+{
+    CAL_RUN_IDLE = 0,
+    CAL_RUN_PREPARING,
+    CAL_RUN_ACTIVE,
+    CAL_RUN_FINISH_PENDING,
+    CAL_RUN_DONE,
+    CAL_RUN_ABORTED
+} ServoCalRunState_t;
+
+typedef enum
+{
+    CAL_FINISH_OK = 0,
+    CAL_FINISH_STOPPED,
+    CAL_FINISH_FAULT
+} ServoCalFinish_t;
 
 typedef struct
 {
@@ -45,6 +64,18 @@ typedef struct
 
     /* M3.0 控制、时序基线与录波遥测 */
     volatile uint8_t pwm_enable_cmd; /* Live Watch：默认 0（安全封波 IDLE）；置 1 执行预检并安全开波 */
+    volatile uint8_t cal_cmd;                /* SPEED 下 1 采集，封波后 2 导出 */
+    volatile uint8_t cal_export_ok;
+    volatile uint8_t cogging_ff_enable;      /* 仅开波边沿接受 */
+    volatile uint8_t ff_active;
+    volatile uint32_t cal_speed_ticks;       /* 定长采集窗，单位 ms */
+    volatile FocCalScanCfg_t cal_cfg;        /* 仅 IDLE 下配置，开波前快照 */
+    volatile ServoCalRunState_t cal_state;
+    volatile ServoCalFinish_t cal_finish_reason;
+    volatile FocCalGuardReason_t cal_guard_reason;
+    volatile uint32_t cal_elapsed_ticks;     /* 开波后经过的 20 kHz 拍数 */
+    volatile float vq_eff;                   /* 死区补偿前电压圆限幅后的 q 轴电压 (V) */
+    volatile float iq_ff;                    /* 实际提交的合成前馈 (A) */
     volatile uint8_t scope_cmd;      /* Live Watch：1=Arm 录波，2=安全态导出 CSV（执行后清 0） */
     volatile uint8_t drive_mode;     /* 请求模式，5=位置模式（仅允许显式远程使能） */
     volatile float static_vd_cmd;    /* 静态固定矢量 Vd (V)，硬限幅 [0, BOARD_STATIC_MAX_V] */
@@ -146,20 +177,82 @@ typedef struct
 
 extern ServoTelemetry_t g_servo;
 
-/* 仅主循环调用。切换到位置模式时在封波态按需完成静止种子，随后才能使能。 */
+/**
+ * @brief  在安全封波空闲态切换伺服驱动模式（仅主循环调用）
+ * @note   切换到 SERVO_MODE_POSITION 时要求电零位有效、多圈连续性未丢失，并按需执行 15 ms 静止种子。
+ * @param  mode  目标驱动模式枚举（VF / STATIC_VEC / CURR_LOCK / CURR_ROT / SPEED / POSITION）
+ * @return true 表示切换成功；false 表示当前非空闲、存在本地占用/故障、零位无效或冷启动种子失败
+ */
 bool Servo_App_SetMode(ServoDriveMode_t mode);
-bool Servo_App_EnablePosition(void);
-/* 上层已校验帧格式与范围，传入滚码、绝对位置（格）、限速（rad/s，0 为默认）。 */
-bool Servo_App_SetPositionTarget(uint8_t seq, int64_t target_counts, float max_speed_rad_s);
-void Servo_App_OnBusRx(void); /* 合法心跳或本机管理帧，仅刷新总线时基 */
-void Servo_App_Disable(void); /* 显式禁能并结束会话 */
-void Servo_App_QuickStop(void); /* 位置模式受控快停，保持会话监视 */
-void Servo_App_LatchFault(uint32_t fault_bit); /* 总线安全事件对应的本机故障位 */
-bool Servo_App_ResetFault(bool bus_off, bool estop_active); /* 当前离线、急停状态，成功仅退回封波待机 */
 
+/**
+ * @brief  远程使能位置闭环控制并开启联机会话看门狗（仅主循环调用）
+ * @note   须先通过 Servo_App_SetMode(SERVO_MODE_POSITION) 完成封波选模与冷启动播种。
+ * @return true 表示通过全部预检并成功置 MOE=1 进入 RUNNING；false 表示前置门禁或开波失败
+ */
+bool Servo_App_EnablePosition(void);
+
+/**
+ * @brief  向位置闭环双缓冲发布新的绝对位置目标（仅主循环在 CAN 解码校验后调用）
+ * @note   拒绝重复或乱序滚码（回绕差需在 1..127），接收成功后同步刷新位置指令与总线通信时基。
+ * @param  seq              上层位置指令单调滚码（8 位回绕）
+ * @param  target_counts    与编码器同基准的绝对多圈目标位置，单位：格
+ * @param  max_speed_rad_s  指令限速，单位：rad/s（须 >= 0，0 表示沿用本机默认限速）
+ * @return true 表示目标已原子提交至活动槽；false 表示非位置运行态、参数非法、滚码过时或触发故障
+ */
+bool Servo_App_SetPositionTarget(uint8_t seq, int64_t target_counts, float max_speed_rad_s);
+
+/**
+ * @brief  收到合法心跳或本机管理帧时刷新总线会话通信时基（仅主循环调用，先检既有超时再续期）
+ */
+void Servo_App_OnBusRx(void);
+
+/**
+ * @brief  显式禁能伺服出力、终止联机会话并安全封波（同时中止进行中的电零位标定）
+ */
+void Servo_App_Disable(void);
+
+/**
+ * @brief  触发受控快停：速度/位置模式转入 QUICK_STOP 制动并保持会话监视，其余模式直接安全封波
+ */
+void Servo_App_QuickStop(void);
+
+/**
+ * @brief  锁存指定故障位、置位复位交接标志并同步故障遥测镜像（总线或本地安全事件调用）
+ * @param  fault_bit  要锁存的 SERVO_FAULT_* 故障位（SERVO_FAULT_NONE 直接忽略）
+ */
+void Servo_App_LatchFault(uint32_t fault_bit);
+
+/**
+ * @brief  校验可复位故障条件与母线/电流/转速安全窗后原子清除故障并退回封波 IDLE（仅主循环调用）
+ * @note   硬故障与不可复位故障一律拒绝；要求故障后连续安全母线窗达标且无待处理 CAN 安全事件。
+ * @param  bus_off       当前 CAN 总线是否仍处于 Bus-Off 离线状态
+ * @param  estop_active  当前急停条件是否仍处于激活状态
+ * @return true 表示故障已清除并退回安全封波 IDLE；false 表示条件不满足或期间发生新故障
+ */
+bool Servo_App_ResetFault(bool bus_off, bool estop_active);
+
+/**
+ * @brief  上电初始化伺服应用层、模拟前端、1024 帧电流零偏校准、硬件过流与 CAN 外设（主函数调用一次）
+ * @note   校准与母线预检通过后默认进入封波 IDLE，等待显式开波命令；任一环节异常自动锁存故障。
+ */
 void Servo_App_Init(void);
+
+/**
+ * @brief  主循环非阻塞轮询：执行 DWT 停摆监控、CAN 安全与通信、1 ms 慢环、零位标定、开封波及 CSV 导出
+ */
 void Servo_App_Poll(void);
+
+/**
+ * @brief  20 kHz ADC 注入转换完成硬实时中断回调：执行电流采样、编码器更新、FOC 闭环、1 kHz 慢环与录波
+ * @note   严格遵守 TRGO2 -> 写完 3 路 CCR 硬实时预算，严禁阻塞、动态分配或调用双精度数学库。
+ */
 void Servo_App_OnAdcIrq(void);
+
+/**
+ * @brief  优先级 0 TIM1 硬件过流 Break 中断回调：立即硬件封波、锁存 SERVO_FAULT_OCP_HW 并递增故障代际
+ * @note   遵守单写者边界，绝不抢写双缓冲快照、PI 或扫频状态，仅置位复位交接请求由主循环清理。
+ */
 void Servo_App_OnBreakIrq(void);
 
 #endif /* SERVO_APP_H */

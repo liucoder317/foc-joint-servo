@@ -42,15 +42,22 @@ typedef struct
 } FocPosOut_t;
 
 /**
- * 每次进入位置模式用 measured_counts（实测多圈格数）重建静止参考。
- * cfg 为本机参数，pos 为独立运行状态。配置非法时清空状态并返回 false。
+ * @brief  校验位置环参数并以当前实测位置锚定静止轨迹参考（每次进入位置模式时调用）
+ * @param  pos              位置环运行状态结构体指针
+ * @param  cfg              位置环静态参数配置指针（配置非法时清空 pos 状态）
+ * @param  measured_counts  进入位置模式时的实测多圈位置，单位：格
+ * @return true 表示配置合法且初始化完成；false 表示指针或配置非法
  */
 bool FOC_Pos_Init(FocPos_t *pos, const FocPosCfg_t *cfg, int64_t measured_counts);
 
 /**
- * 按只读快照 in 推进 pos 一拍（标称 1 kHz）。首个有效目标前保持进入点。
- * 再生限制阻止本拍加减速时暂停轨迹，位置反馈仍更新。降限立即约束输出，
- * 轨迹速度按加速度限制退坡。非法输入或跟踪中丢失目标返回全零，状态不变。
+ * @brief  执行一拍位置轨迹规划与纯比例位置环计算（标称 1 kHz 慢环调用）
+ * @note   首个有效目标到来前保持进入点静止；再生限流阻止本拍加减速时暂停轨迹但保持位置反馈；
+ *         降速限幅立即约束输出，轨迹速度按加速度限制平滑退坡；任一入参非法或跟踪中丢失目标时
+ *         返回全零（valid=false）且不修改内部状态。
+ * @param  pos  已初始化的位置环运行状态指针
+ * @param  in   本慢环窗只读测量与目标快照（含多圈实测/目标格数、指令限速、窗长 dt_s 与再生禁止标志）
+ * @return 限幅后的目标角速度参考（rad/s）及有效标志
  */
 FocPosOut_t FOC_Pos_Step(FocPos_t *pos, const FocPosInput_t *in);
 

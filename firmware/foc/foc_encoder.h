@@ -74,6 +74,14 @@ void FOC_Encoder_Reset(FocEncoder_t *enc, uint16_t raw_cnt);
 void FOC_Encoder_SetZero(FocEncoder_t *enc);
 
 /**
+ * @brief  读取 4096 格/圈编码器相对电零位的单圈机械计数
+ * @note   调用方须保证传入的 enc 为同一拍一致快照；非 4096 CPR 或未初始化时返回 0。
+ * @param  enc  已初始化的编码器运行状态只读指针
+ * @return 归一化单圈机械计数，范围 [0, 4095]，单位：格
+ */
+uint16_t FOC_Encoder_GetMechCounts(const FocEncoder_t *enc);
+
+/**
  * @brief  更新机械角度与电角度（20 kHz 快环每拍调用，自动处理 16 位回绕）
  * @param  enc      编码器运行状态结构体指针
  * @param  raw_cnt  当前 16 位原始计数值（范围 0~65535，单位：格）

@@ -11,6 +11,7 @@
 #define FOC_POS_SLOW_FUNC
 #endif
 
+/* 校验位置环静态配置参数是否全部有限且满足上下界，合法返回 true */
 static bool config_valid(const FocPosCfg_t *cfg)
 {
     return (cfg != NULL) && (cfg->cpr > 0U) && (cfg->cpr <= FOC_ENCODER_MAX_CPR) &&
@@ -44,9 +45,16 @@ static float count_difference(int64_t lhs, int64_t rhs)
                         : -(float)((uint64_t)rhs - (uint64_t)lhs);
 }
 
-/* 反解离散刹车距离。先扣掉本拍起速贡献 v*dt/2，再按每拍最多降 dv 积分至零。
- * 若拍末速度 w 在 [n*dv, (n+1)*dv]，剩余面积 / dt = (n+1)*(w - n*dv/2)。
- * 三角数边界给出 n，包含最后不足 dv 的一拍，避免直接用连续刹车距离晚刹一拍。 */
+/**
+ * @brief  按离散梯形积分反解当前剩余距离允许的拍末刹车速度上限
+ * @note   先扣除本拍起速贡献 v*dt/2，再按每拍最多降 dv 累加至零，用三角数边界给出整拍数 n，
+ *         包含末拍不足 dv 的尾段，避免套用连续刹车公式导致晚刹一拍。
+ * @param  distance_rad  距目标的剩余机械角幅值，单位：rad（须 >= 0）
+ * @param  speed_rad_s   本拍起点沿目标方向的角速度，单位：rad/s
+ * @param  dt_s          本慢环窗时长，单位：s（须 > 0）
+ * @param  dv            考虑浮点舍入余量后的单拍保守减速量，单位：rad/s（须 > 0）
+ * @return 本拍末尾允许的最大朝目标方向角速度，单位：rad/s（余量不足返回 0）
+ */
 static float braking_speed(float distance_rad, float speed_rad_s, float dt_s, float dv)
 {
     const float available = distance_rad / dt_s - 0.5f * speed_rad_s; /* rad/s */
@@ -58,7 +66,14 @@ static float braking_speed(float distance_rad, float speed_rad_s, float dt_s, fl
     return available / (n + 1.0f) + 0.5f * n * dv;
 }
 
-/* 按平均速度积分一拍，仅把局部增量转成整数，保留不足一格的位移。 */
+/**
+ * @brief  在临时副本上按梯形加减速与再生禁止约束推进一拍位置参考轨迹
+ * @note   仅把单拍局部增量折算为整数格并保留小数余量 fraction_counts，防止大圈数浮点丢精。
+ * @param  next         待更新的位置环状态临时副本指针
+ * @param  in           本拍只读输入快照（含目标格数、dt_s 与再生禁止标志）
+ * @param  limit_rad_s  本拍生效的速度上限，单位：rad/s（须 > 0）
+ * @return true 表示轨迹推进或按再生约束安全暂停成功；false 表示数值溢出或步长非法
+ */
 static bool advance_reference(FocPos_t *next, const FocPosInput_t *in, float limit_rad_s)
 {
     const float remaining = count_difference(in->target_counts, next->ref_counts) - next->fraction_counts;
