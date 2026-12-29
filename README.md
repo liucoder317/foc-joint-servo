@@ -5,7 +5,12 @@
 >
 > 🔗 **配套多轴主站**：[can-motion-hub](https://github.com/liucoder317/can-motion-hub)（共用 `common/can_proto/`） · **在线交互**：[FOC 时序实验台](https://liucoder317.github.io/demos/foc-svpwm-timing-lab.html) · [3D 装机评审](https://liucoder317.github.io/demos/foc-joint-review.html) · **原始取证**：[完整台架日志](docs/test-log.md)
 
-![foc-joint-servo 核心台架实测指标](docs/images/foc_kpi_strip.svg)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/foc_kpi_v2_dark.svg">
+    <img alt="foc-joint-servo 核心台架实测指标" src="docs/images/foc_kpi_v2_light.svg" width="100%">
+  </picture>
+</p>
 
 ![电流环 14 点片内 FRA 扫频实测伯德图（-3 dB 带宽 604.2 Hz，相位裕度 83.9°）](docs/images/m3_current_bode.svg)
 
