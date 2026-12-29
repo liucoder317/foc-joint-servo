@@ -1,5 +1,7 @@
 # foc-joint-servo · 具身机器人单关节 FOC 伺服驱动器
 
+[![Host CI](https://github.com/liucoder317/foc-joint-servo/actions/workflows/ci.yml/badge.svg)](https://github.com/liucoder317/foc-joint-servo/actions/workflows/ci.yml)
+
 > [!IMPORTANT]
 > **产品定位**：面向具身机器人单关节执行器原型，脱离 ST MCSDK 在 `STM32G431` 上从零手写可移植 **`有感三环 FOC`** 固件（20 kHz 裸机电流环 / 1 kHz 速度与位置环 / Classic CAN 500 kbps），打通零 HAL 分层、参数辨识建模、齿槽抑振、功率保护与 PC 端自动化测试。
 >
@@ -45,6 +47,8 @@
 <img src="docs/images/badge-risk.svg" alt="风险收敛" height="19" valign="middle"> 真机定位并修复 170 MHz 高主频下写寄存器同步延迟导致的开波误报及启动竞态；通过调优硬件比较器数字滤波窗口抑制 24 V 开波开关毛刺，构建“硬件比较器瞬时封波 + 软件三相双向过流 + 母线过欠压锁存”三级防线。
 
 <img src="docs/images/badge-res.svg" alt="量化验收" height="19" valign="middle"> 逻辑分析仪与台架故障注入验证 **MCU 侧 500 ns 死区**、**W 相硬件过流瞬时封波**、**三相软件过流**与 **18～32 V 母线过欠压锁存**，异常触发后首故障保留且断波态绝不误自启。
+
+![24 MHz 逻辑分析仪实测 6 路中心对齐互补 PWM、500 ns 死区与波峰 ADC 触发对齐](docs/images/m1_pwm_6ch_adc_sync.png)
 
 ---
 

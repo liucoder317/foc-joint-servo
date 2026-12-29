@@ -1,0 +1,106 @@
+name: Host CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  host-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Cppcheck and NumPy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cppcheck
+          python3 -m pip install --no-cache-dir numpy
+
+      - name: Build and run all C host unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_DIR="${RUNNER_TEMP}/foc_host_tests"
+          mkdir -p "${BUILD_DIR}"
+          COMMON_FLAGS=(-std=c11 -Wall -Wextra -Wdouble-promotion -Werror -DHOST_TEST)
+
+          # 1. Pure FOC math, encoder, motion loop and calibration scan suites
+          FOC_SRCS=(firmware/servo/servo_openloop.c firmware/foc/*.c)
+          for suite in test_foc test_foc_encoder test_foc_loop test_foc_cal_scan test_foc_cogging; do
+            echo "[BUILD] ${suite}"
+            gcc "${COMMON_FLAGS[@]}" -Itests -Ifirmware/foc -Ifirmware/servo \
+              "tests/${suite}.c" "${FOC_SRCS[@]}" -o "${BUILD_DIR}/${suite}" -lm
+            if [ "${suite}" = "test_foc" ]; then
+              "${BUILD_DIR}/${suite}" "${BUILD_DIR}/svpwm_saddle.csv"
+            else
+              "${BUILD_DIR}/${suite}"
+            fi
+          done
+
+          # 2. Servo state machine, safety latch, loops and CAN suites (mocked BSP)
+          SERVO_SRCS=(tests/mock_bsp.c common/can_proto/motion_can_proto.c firmware/foc/*.c firmware/servo/*.c)
+          for suite in test_servo test_servo_encoder test_servo_zero_cal test_servo_speed test_servo_position test_servo_can test_servo_scope test_servo_cal test_swing_model; do
+            EXTRA_FLAGS=()
+            if [[ "${suite}" =~ ^(test_servo_scope|test_servo_cal|test_swing_model)$ ]]; then
+              EXTRA_FLAGS+=(-DBOARD_CAL_SCAN_ENABLED=1)
+            fi
+            if [ "${suite}" = "test_servo_cal" ]; then
+              EXTRA_FLAGS+=(-DFOC_TEST_EXTERNAL_TABLE)
+            fi
+            echo "[BUILD] ${suite}"
+            gcc "${EXTRA_FLAGS[@]}" "${COMMON_FLAGS[@]}" -Itests -Ifirmware/foc -Ifirmware/servo -Ifirmware/bsp -Icommon/can_proto -DSERVO_CAN_ENABLED=1 \
+              "tests/${suite}.c" "${SERVO_SRCS[@]}" -o "${BUILD_DIR}/${suite}" -lm
+            "${BUILD_DIR}/${suite}"
+
+            if [ "${suite}" = "test_servo_cal" ]; then
+              PRIMARY_SYMS="$(nm "${BUILD_DIR}/${suite}")"
+              if grep -q 'g_slow_prof' <<< "${PRIMARY_SYMS}"; then
+                OTHER=0
+              else
+                OTHER=1
+              fi
+              echo "[BUILD] CAL_SCAN BOARD_SLOW_PROF=${OTHER}"
+              gcc -DBOARD_SLOW_PROF=${OTHER} "${EXTRA_FLAGS[@]}" "${COMMON_FLAGS[@]}" -Itests -Ifirmware/foc -Ifirmware/servo -Ifirmware/bsp -Icommon/can_proto -DSERVO_CAN_ENABLED=1 \
+                "tests/${suite}.c" "${SERVO_SRCS[@]}" -o "${BUILD_DIR}/test_servo_cal_prof_${OTHER}" -lm
+              "${BUILD_DIR}/test_servo_cal_prof_${OTHER}"
+
+              echo "[BUILD] RUNTIME BOARD_CAL_SCAN_ENABLED=0"
+              RT_SRCS=(tests/mock_bsp.c common/can_proto/motion_can_proto.c firmware/servo/*.c)
+              for f in firmware/foc/*.c; do
+                if [ "$(basename "$f")" != "foc_cal_scan.c" ]; then
+                  RT_SRCS+=("$f")
+                fi
+              done
+              gcc -DFOC_TEST_EXTERNAL_TABLE -DBOARD_CAL_SCAN_ENABLED=0 "${COMMON_FLAGS[@]}" -Itests -Ifirmware/foc -Ifirmware/servo -Ifirmware/bsp -Icommon/can_proto -DSERVO_CAN_ENABLED=1 \
+                "tests/${suite}.c" "${RT_SRCS[@]}" -o "${BUILD_DIR}/test_servo_cal_runtime" -lm
+              "${BUILD_DIR}/test_servo_cal_runtime"
+            fi
+          done
+
+          # 3. Shared Classic CAN protocol & TX slot manager suites
+          echo "[BUILD] test_can_proto"
+          gcc -std=c11 -Wall -Wextra -Wdouble-promotion -Werror -Itests -Icommon/can_proto \
+            tests/test_can_proto.c common/can_proto/motion_can_proto.c -o "${BUILD_DIR}/test_can_proto" -lm
+          "${BUILD_DIR}/test_can_proto"
+
+          echo "[BUILD] test_bsp_can_tx"
+          gcc "${COMMON_FLAGS[@]}" -Ifirmware/bsp -Icommon/can_proto \
+            tests/test_bsp_can_tx.c firmware/bsp/bsp_can_tx.c -o "${BUILD_DIR}/test_bsp_can_tx"
+          "${BUILD_DIR}/test_bsp_can_tx"
+
+      - name: Run repository layering, hygiene and Cppcheck gates
+        run: python3 -B tools/check_repo.py
+
+      - name: Run discrete current-loop model and calibration offline verification
+        run: |
+          python3 -B tools/verify_m3_repro.py
+          python3 -B tools/verify_m3_cal_scripts.py
