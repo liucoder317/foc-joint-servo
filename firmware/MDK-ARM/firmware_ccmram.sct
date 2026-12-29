@@ -16,8 +16,7 @@ LR_IROM1 0x08000000 0x00020000  {    ; Load Region: 128 KB Flash
   ER_CCMRAM 0x10000000 0x00002800  { ; 10 KB Zero-Wait-State CCMSRAM（20 kHz 热路径与 Break，1 kHz 慢环、锁轴指令整形和 FRA 留 Flash）
    * (.text.TIM1_BRK_TIM15_IRQHandler)
    * (.text.ADC1_2_IRQHandler)
-   * (.text.Servo_App_OnAdcIrq)
-   * (.text.collect_fast_flags)
+   * (.text.Servo_App_OnAdcIrq*)
    * (.text.BSP_Power_SetDuty)
    * (.text.FOC_SinCos)
    * (.text.FOC_Pi_StepDQ)

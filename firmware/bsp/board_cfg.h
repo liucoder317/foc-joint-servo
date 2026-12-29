@@ -142,11 +142,17 @@
 #define BOARD_IRQ_MAX_GAP_CYCLES (38250UL)        /* DWT 间隔 >= 4.5 拍 (225 us @ 170 MHz) 即整 IRQ 缺失 */
 /* 位置外环复用速度环硬上限，毫秒门限已预留 1 ms 时基量化余量。 */
 #define BOARD_POS_KP (18.0f)                         /* 位置比例增益，1/s */
+#ifndef BOARD_CAL_SCAN_ENABLED
+#define BOARD_CAL_SCAN_ENABLED 0 /* 0=运行态裁剪离线标定扫描与分箱录波；1=bench_cal 完整标定档 */
+#endif
 #ifndef BOARD_SWING_GAP_DIAG
 #define BOARD_SWING_GAP_DIAG 0 /* 1=摆臂 GAP 对账与 Watch 现场；封板置 0 编译移除 */
 #endif
 #ifndef BOARD_SLOW_PROF
 #define BOARD_SLOW_PROF 0 /* 仅剖析摆臂有效拟合拍；置 0 时移除打点、读口和 Watch 快照 */
+#endif
+#if !BOARD_CAL_SCAN_ENABLED && (BOARD_SWING_GAP_DIAG || BOARD_SLOW_PROF)
+#error "BOARD_SWING_GAP_DIAG and BOARD_SLOW_PROF require BOARD_CAL_SCAN_ENABLED=1"
 #endif
 #define BOARD_SWING_POS_KP (26.0f)                   /* 摆臂扫描位置比例增益，1/s */
 #define BOARD_SWING_SPEED_KP (0.29f)                 /* 巡航速度比例增益，A/(rad/s) */

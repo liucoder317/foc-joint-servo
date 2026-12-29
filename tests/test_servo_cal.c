@@ -9,6 +9,7 @@ const FocCoggingTable_t g_foc_cogging_table = {
     .valid = 1U, .cal_zero_offset_counts = BOARD_ENC_ZERO_ABZ, .coulomb_a = 0.2f
 };
 
+#if BOARD_CAL_SCAN_ENABLED
 /* 先让空闲编码器测速收敛；开波预检读取真实的新 ADC 拍。 */
 static void prepare_scan(void)
 {
@@ -1744,3 +1745,100 @@ int main(void)
     RUN_TEST(test_cal_can_and_idle_gap);
     TEST_SUMMARY();
 }
+#else
+static void test_runtime_rejects_cal_scan_enable(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_raw = 1600U;
+    Servo_App_Init();
+    ASSERT_TRUE(Servo_Enc_ColdStartSeed());
+    g_servo.drive_mode = SERVO_MODE_CAL_SCAN;
+    g_servo.cal_cfg.kind = FOC_CAL_SCAN_FULL_360;
+    g_servo.cal_cfg.speed_rad_s = 2.0f;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE);
+    ASSERT_TRUE(!g_mock_bsp.moe_enabled);
+    ASSERT_TRUE(g_servo.pwm_enable_cmd == 0U);
+    ASSERT_TRUE(g_servo.cal_state == CAL_RUN_IDLE);
+    ASSERT_TRUE(Servo_Scope_GetOwner() == SCOPE_OWNER_NONE);
+}
+
+static void test_runtime_rejects_cal_cmd_and_scope_apis(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_raw = 1600U;
+    Servo_App_Init();
+    ASSERT_TRUE(Servo_Enc_ColdStartSeed());
+    g_servo.drive_mode = SERVO_MODE_SPEED;
+    g_servo.speed_ref_rpm_cmd = 120.0f;
+    g_servo.pwm_enable_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING && g_mock_bsp.moe_enabled);
+
+    g_servo.cal_cmd = 1U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.cal_cmd == 0U);
+    ASSERT_TRUE(Servo_Scope_GetOwner() == SCOPE_OWNER_NONE);
+
+    g_servo.pwm_enable_cmd = 0U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_IDLE && !g_mock_bsp.moe_enabled);
+
+    g_servo.cal_cmd = 2U;
+    Servo_App_Poll();
+    ASSERT_TRUE(g_servo.cal_cmd == 0U);
+    ASSERT_TRUE(!Servo_Scope_CalExportOk());
+
+    const ServoCalScopeCfg_t cfg = {
+        .map_kind = CAL_BIN_MAP_FULL_360, .dir_sign = 1, .speed_rad_s = 2.0f,
+        .iq_limit_a = 1.0f, .deadtime_v = 0.22f, .zero_mech_abz = 0U
+    };
+    bool done = true;
+    ASSERT_TRUE(!Servo_Scope_ArmCalBins(&cfg));
+    ASSERT_TRUE(!Servo_Scope_CancelCalArm());
+    ASSERT_TRUE(!Servo_Scope_FreezeCalBinsLocked(0U, 0U));
+    ASSERT_TRUE(!Servo_Scope_StartCalExport());
+    ASSERT_TRUE(!Servo_Scope_PollCalExport(&done) && !done);
+    ASSERT_TRUE(!Servo_Scope_CanCapture(SCOPE_OWNER_CAL_BINS));
+}
+
+static void test_runtime_keeps_cogging_ff_and_waveform_scope(void)
+{
+    MockBsp_Reset();
+    g_mock_bsp.auto_adc_on_tick = true;
+    g_mock_bsp.enc_spi_raw = 1600U;
+    Servo_App_Init();
+    ASSERT_TRUE(Servo_Enc_ColdStartSeed());
+    g_mock_bsp.auto_adc_on_tick = false;
+    for (unsigned i = 0; i < 65; ++i) speed_test_tick(0);
+
+    g_servo.drive_mode = SERVO_MODE_SPEED;
+    g_servo.cogging_ff_enable = 1U;
+    g_servo.pwm_enable_cmd = 1U;
+    g_mock_bsp.auto_adc_on_tick = true;
+    Servo_App_Poll();
+    g_mock_bsp.auto_adc_on_tick = false;
+    ASSERT_TRUE(g_servo.state == SERVO_STATE_RUNNING && g_servo.ff_active == 1U);
+
+    g_servo.speed_ref_rpm_cmd = 60.0f;
+    Servo_App_Poll();
+    for (unsigned i = 0; i < 80; ++i) speed_test_tick(1);
+    ASSERT_TRUE(g_servo.iq_ff > 0.1f);
+
+    ASSERT_TRUE(Servo_Scope_Arm());
+    ASSERT_TRUE(Servo_Scope_GetOwner() == SCOPE_OWNER_WAVEFORM);
+    for (unsigned i = 0; i < BOARD_SCOPE_FRAMES + 4U; ++i) speed_test_tick(1);
+    ASSERT_TRUE(Servo_Scope_GetState() == SCOPE_FULL);
+}
+
+int main(void)
+{
+    RUN_TEST(test_runtime_rejects_cal_scan_enable);
+    RUN_TEST(test_runtime_rejects_cal_cmd_and_scope_apis);
+    RUN_TEST(test_runtime_keeps_cogging_ff_and_waveform_scope);
+    TEST_SUMMARY();
+}
+#endif

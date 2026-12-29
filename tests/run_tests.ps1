@@ -146,6 +146,9 @@ foreach ($suiteName in $servoSuites) {
         "-DSERVO_CAN_ENABLED=1"
     ) + $suiteSources + @("-o", $suiteExe, "-lm")
 
+    if ($suiteName -in @("test_servo_scope", "test_servo_cal", "test_swing_model")) {
+        $servoArgs = @("-DBOARD_CAL_SCAN_ENABLED=1") + $servoArgs
+    }
     if ($suiteName -eq "test_servo_cal") {
         $servoArgs = @("-DFOC_TEST_EXTERNAL_TABLE") + $servoArgs
     }
@@ -183,6 +186,31 @@ foreach ($suiteName in $servoSuites) {
         }
         Write-Host "[RUN] $altExe"
         & $altExe
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        # Also verify the default runtime build (BOARD_CAL_SCAN_ENABLED=0) strips cal-scan symbols and rejects cal requests.
+        $rtExe = Join-Path $buildDir "test_servo_cal_runtime.exe"
+        $rtSources = @((Join-Path $testsDir "test_servo_cal.c")) + ($servoCommonSources | Where-Object { (Split-Path $_ -Leaf) -ne "foc_cal_scan.c" })
+        $rtArgs = @("-DFOC_TEST_EXTERNAL_TABLE", "-DBOARD_CAL_SCAN_ENABLED=0") + $commonFlags + @(
+            "-DHOST_TEST",
+            "-I$testsDir",
+            "-I$focDir",
+            "-I$servoDir",
+            "-I$bspDir",
+            "-I$canProtoDir",
+            "-DSERVO_CAN_ENABLED=1"
+        ) + $rtSources + @("-o", $rtExe, "-lm")
+        Write-Host "[BUILD] RUNTIME BOARD_CAL_SCAN_ENABLED=0"
+        & gcc @rtArgs
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $rtSyms = & nm $rtExe
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $calRealPattern = '\b(collect_fast_flags|stop_scan_from_isr|abort_speed_capture|speed_capture_valid|scope_cal_cfg_valid|scope_cal_index|scope_cal_update|scope_format_cal_line|FOC_CalScan_Init|FOC_CalScan_Step|s_cal_scan|s_scan_fb|s_cal_capture_cfg)\b'
+        if (($rtSyms -match $calRealPattern) -or -not ($primary -match 'FOC_CalScan_Step|scope_format_cal_line')) {
+            throw "Unexpected calibration scan symbols in runtime/bench_cal builds"
+        }
+        Write-Host "[RUN] $rtExe"
+        & $rtExe
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 }

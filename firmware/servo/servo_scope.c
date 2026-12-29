@@ -48,6 +48,7 @@ static volatile bool s_speed_mode = false;
 static uint32_t s_export_idx = 0U;
 static char s_line_buf[SERVO_SCOPE_LINE_BUF_SIZE];
 
+#if BOARD_CAL_SCAN_ENABLED
 /* 采集阶段仅慢环更新，冻结后主循环只读，直到导出成功。 */
 static ServoCalScopeCfg_t s_cal_cfg;
 static uint32_t s_cal_valid_samples;
@@ -65,6 +66,7 @@ static uint16_t s_cal_flags;
 static bool s_cal_export_ok;
 /* 定长采集的速度 PI 反馈分量，逐慢拍累计，单位 A、A²。 */
 static float s_feedback_min, s_feedback_max, s_feedback_mean, s_feedback_m2;
+#endif
 
 /* 降采样 (上一帧, 本帧] 窗内聚合状态（仅 20 kHz ISR 独占写入，Arm 时在临界区清零） */
 static uint16_t s_win_ticks = 0U;
@@ -117,7 +119,11 @@ bool Servo_Scope_CanCapture(ServoScopeOwner_t writer)
     case SCOPE_OWNER_WAVEFORM:
         return (state == SCOPE_ARMED) || (state == SCOPE_RECORDING);
     case SCOPE_OWNER_CAL_BINS:
+#if BOARD_CAL_SCAN_ENABLED
         return state == SCOPE_RECORDING;
+#else
+        return false;
+#endif
     default:
         return false;
     }
@@ -132,7 +138,9 @@ void Servo_Scope_Init(void)
     s_decim = 1U;
     s_speed_mode = false;
     s_export_idx = 0U;
+#if BOARD_CAL_SCAN_ENABLED
     s_cal_export_ok = false;
+#endif
     scope_reset_win();
     /* 波形完整覆盖后才允许导出。分箱在每次独占缓存后单独清零。 */
     BSP_Power_MemoryBarrier();
@@ -164,6 +172,7 @@ bool Servo_Scope_ArmWithDecim(uint16_t decim, bool speed_mode)
     return ok;
 }
 
+#if BOARD_CAL_SCAN_ENABLED
 /* 校验标定分箱静态配置各物理量有限性、方向符号与映射边界，合法返回 true */
 static bool scope_cal_cfg_valid(const ServoCalScopeCfg_t *cfg)
 {
@@ -418,6 +427,40 @@ void Servo_Scope_AccumCalBinFromIsr(const ServoCalSample_t *sample)
         freeze_fixed_capture();
     }
 }
+#else
+bool Servo_Scope_ArmCalBins(const ServoCalScopeCfg_t *cfg)
+{
+    (void)cfg;
+    return false;
+}
+
+bool Servo_Scope_CancelCalArm(void)
+{
+    return false;
+}
+
+void Servo_Scope_FlagCalWindowFromIsr(uint16_t flags)
+{
+    (void)flags;
+}
+
+uint32_t Servo_Scope_CalFinishReason(void)
+{
+    return 0U;
+}
+
+bool Servo_Scope_FreezeCalBinsLocked(uint32_t finish_reason, uint32_t fault_mask)
+{
+    (void)finish_reason;
+    (void)fault_mask;
+    return false;
+}
+
+void Servo_Scope_AccumCalBinFromIsr(const ServoCalSample_t *sample)
+{
+    (void)sample;
+}
+#endif
 
 bool Servo_Scope_Arm(void)
 {
@@ -671,6 +714,7 @@ bool Servo_Scope_PollExport(bool *out_finished)
     return true;
 }
 
+#if BOARD_CAL_SCAN_ENABLED
 /* 每次 Poll 只组装并发送一行。元数据也分行，避免在栈上另开大缓冲。 */
 #define SERVO_SCOPE_CAL_HEADER_LINES 5U
 
@@ -799,6 +843,26 @@ bool Servo_Scope_PollCalExport(bool *out_finished)
     }
     return ok;
 }
+#else
+bool Servo_Scope_CalExportOk(void)
+{
+    return false;
+}
+
+bool Servo_Scope_StartCalExport(void)
+{
+    return false;
+}
+
+bool Servo_Scope_PollCalExport(bool *out_finished)
+{
+    if (out_finished != NULL)
+    {
+        *out_finished = false;
+    }
+    return false;
+}
+#endif
 
 ServoScopeState_t Servo_Scope_GetState(void)
 {
