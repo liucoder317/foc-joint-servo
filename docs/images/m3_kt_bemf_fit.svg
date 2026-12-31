@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 566">
+<rect width="1024" height="566" fill="#f8fafc"/>
+<g font-family="Arial,sans-serif" font-size="14" fill="#23354a">
+<text x="34" y="42" font-size="23" font-weight="bold">Back-EMF by direction and deadtime</text>
+<text x="92" y="109">Net q voltage (V)</text>
+<text x="533" y="545" text-anchor="middle">Mechanical speed (rad/s)</text>
+<path d="M92 480H972 M92 125V480" stroke="#dbe4ed"/>
+<text x="84" y="485" text-anchor="end">-3.778</text>
+<text x="92" y="506" text-anchor="middle">-157.1</text>
+<path d="M92 409H972 M268 125V480" stroke="#dbe4ed"/>
+<text x="84" y="414" text-anchor="end">-2.267</text>
+<text x="268" y="506" text-anchor="middle">-94.25</text>
+<path d="M92 338H972 M444 125V480" stroke="#dbe4ed"/>
+<text x="84" y="343" text-anchor="end">-0.7559</text>
+<text x="444" y="506" text-anchor="middle">-31.42</text>
+<path d="M92 267H972 M620 125V480" stroke="#dbe4ed"/>
+<text x="84" y="272" text-anchor="end">0.755</text>
+<text x="620" y="506" text-anchor="middle">31.42</text>
+<path d="M92 196H972 M796 125V480" stroke="#dbe4ed"/>
+<text x="84" y="201" text-anchor="end">2.266</text>
+<text x="796" y="506" text-anchor="middle">94.25</text>
+<path d="M92 125H972 M972 125V480" stroke="#dbe4ed"/>
+<text x="84" y="130" text-anchor="end">3.777</text>
+<text x="972" y="506" text-anchor="middle">157.1</text>
+<text x="92" y="76" fill="#1262a3">0.00 V  -1</text>
+<polyline points="92.00,455.37 92.00,455.52 92.00,455.51 165.31,432.01 165.32,432.05 165.33,432.01 238.65,408.88 238.68,408.91 238.68,408.78" stroke="#1262a3" stroke-width="2" fill="none"/>
+<text x="312" y="76" fill="#db6422">0.00 V  +1</text>
+<polyline points="825.31,196.15 825.32,196.25 825.33,196.10 898.65,172.78 898.66,172.93 898.66,172.81 971.99,149.51 971.99,149.48 971.99,149.49" stroke="#db6422" stroke-width="2" fill="none"/>
+<text x="532" y="76" fill="#008477">0.22 V  -1</text>
+<polyline points="92.00,442.86 92.00,442.92 92.00,442.86 165.31,419.57 165.32,419.77 165.35,419.81 238.65,396.19 238.67,396.25 238.68,396.28" stroke="#008477" stroke-width="2" fill="none"/>
+<text x="752" y="76" fill="#8339a5">0.22 V  +1</text>
+<polyline points="825.33,208.62 825.33,208.63 825.33,208.56 898.64,185.32 898.65,185.14 898.66,185.25 971.99,162.10 972.00,162.19 972.00,162.24" stroke="#8339a5" stroke-width="2" fill="none"/>
+</g></svg>

@@ -38,6 +38,13 @@
 
 <img src="docs/images/badge-res.svg" alt="量化验收" height="19" valign="middle"> 24 V 锁轴 +1 A 阶跃**超调由 12.58% 降至 3.47%**（上升 **0.550 ms**，模型 RMSE 0.0184 A）；14 点片内扫频实测 **`-3 dB` 带宽 604.2 Hz**、相位裕度 **83.9°**（与分段 ZOH 离散模型幅值 RMSE **0.17 dB**）；低速 A/B 实测**速度周期 RMS 下降 71.55%（正）/ 74.67%（反）**；完成反电动势法（**0.028368 N·m/A**，R² = 0.9999992）与固定双挂销摆臂作差法双法 Kt 标定。
 
+<table>
+<tr>
+<td width="50%" align="center"><img src="docs/images/m3_cogging_ab_pos.svg" alt="256 点齿槽与库仑摩擦前馈低速 A/B 抑振对比（速度周期 RMS 降 71.55% / 74.67%）" width="100%"><br><sub>256 点齿槽/摩擦前馈 A/B 抑振（速度周期 RMS 降 71.55% / 74.67%）</sub></td>
+<td width="50%" align="center"><img src="docs/images/m3_kt_swing_fit.svg" alt="固定双挂销摆臂作差法 12 趟 0-GAP Kt 拟合曲线" width="100%"><br><sub>双挂销摆臂作差法 Kt 拟合（12 趟 0-GAP，两臂差 0.22%）</sub></td>
+</tr>
+</table>
+
 ---
 
 ### 3. 互补 PWM 波峰同步采样与功率级分级保护
@@ -78,8 +85,8 @@
 | --- | --- | --- | --- |
 | 电流环频响 | 带宽 **604.2 Hz** · 相位裕度 **83.9°** | 24 V 锁轴 14 点片内扫频，分段 ZOH 模型幅值 RMSE 0.17 dB | [伯德图](docs/images/m3_current_bode.svg) · [CSV](docs/assets/m3_fra_50_2000hz.csv) |
 | 电流阶跃 | 超调 **3.47%**（原 12.58%）· 上升 **0.550 ms** | +1 A 阶跃，指令死区前馈 + 实测 R/L 整定，模型 RMSE 0.0184 A | [阶跃图](docs/images/m3_step_dt_comp.svg) · [CSV](docs/assets/m3_step_dt022_kp115_ki996.csv) |
-| 齿槽与摩擦前馈 | 速度周期 RMS 降 **71.55% / 74.67%** | ±2.0 rad/s 整圈辨识 256 点谐波表回填 Flash，峰峰值降 64.19% / 61.91% | [日志](docs/test-log.md) |
-| Kt 双法标定 | BEMF **0.028368 N·m/A**（R² = 0.9999992） | 36 趟反电动势法；摆臂作差法 0.026656～0.027101（跨法差 -4.47%～-6.03%） | [日志](docs/test-log.md) |
+| 齿槽与摩擦前馈 | 速度周期 RMS 降 **71.55% / 74.67%** | ±2.0 rad/s 整圈辨识 256 点谐波表回填 Flash，峰峰值降 64.19% / 61.91% | [A/B 抑振图](docs/images/m3_cogging_ab_pos.svg) · [日志](docs/test-log.md) |
+| Kt 双法标定 | BEMF **0.028368 N·m/A**（R² = 0.9999992） | 36 趟反电动势法；摆臂作差法 0.026656～0.027101（跨法差 -4.47%～-6.03%） | [BEMF 图](docs/images/m3_kt_bemf_fit.svg) · [摆臂拟合图](docs/images/m3_kt_swing_fit.svg) |
 | 速度与再生 | 0→500 rpm 超调 **7.33%** · 稳定 **146 ms** | 24 V 裸轴空载；1000→0 rpm 减速母线峰值 26.79 V | [波形](docs/images/m4_3_speed_step_500rpm.svg) · [CSV](docs/assets/m4_speed_step_500rpm.csv) |
 | CAN 位置闭环 | 20 轮误差 **≤ 0.010 rad** · 极差 **≤ 0.008 rad** | CAN 500 kbps / 200 Hz，24 V 裸轴自持编码器，0 丢帧 | [误差图](docs/images/m5_pos_repeat_20cycles.svg) |
 | 急停与实时预算 | 急停 **max 400.2 µs** · 全 ISR **max 28.08 µs** | 三板 75～80% 负载 100 轮 / 399 万拍 0 超时；快环 ≤ 14.51 µs；主栈 ≤ 41.88% | [日志](docs/test-log.md) · [三板](https://github.com/liucoder317/can-motion-hub/blob/main/docs/test-log.md) |
